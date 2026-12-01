@@ -17,7 +17,7 @@ provider-specific constraint rule packs before they fail at runtime.
 
 ## Authority Order
 
-1. `/home/orion/src/orion-estate/platform/orion-estate-audit/AGENTS.md`
+1. `orion-estate-audit/AGENTS.md` (estate doctrine, when checked out in an Orion workspace)
 2. `README.md`
 3. `specs/`, fixtures, provider rule packs, and tests
 4. `pyproject.toml`, `action.yml`, and CLI source
