@@ -23,7 +23,8 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/OrionArchitekton/schemafit"
+Homepage = "https://www.danmercede.com/works/schemafit/"
+Repository = "https://github.com/OrionArchitekton/schemafit"
 Issues = "https://github.com/OrionArchitekton/schemafit/issues"
 
 [project.optional-dependencies]
