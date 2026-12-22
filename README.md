@@ -158,9 +158,11 @@ document, it changes nothing in that schema, because what stands there may depen
 other part. The same goes for a schema with references and a `$id` below the root (in
 draft-04, an `id`), which can change where they lead.
 
-`repair` reads every schema as JSON Schema draft 2020-12. If `$schema` names draft-04,
-draft-06, draft-07 or 2019-09, it works out no example from `prefixItems` or a list in
-`items`, because those drafts read them differently, and leaves the property for you.
+`repair` reads every schema as JSON Schema draft 2020-12, also one without `$schema`. If
+`$schema` names draft-04, draft-06, draft-07 or 2019-09, it works out no example from
+`prefixItems` or a list in `items`, because those drafts read them differently, and leaves
+the property for you. So name your draft in `$schema` if your validator uses another one:
+Ajv's default export, for example, reads a schema without `$schema` as draft-07.
 
 `repair` changes nothing in a schema that is not all in one of these five drafts, and says
 which `$schema` is the reason. There are two cases:
