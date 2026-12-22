@@ -150,20 +150,26 @@ place alone and lists it as `MANUAL`, with what you can do about it.
 There is no search and no time limit in that decision, but some things always count as
 undecided, even if a value exists: a `pattern`, two or more items with `uniqueItems`, an
 integer when neither 0 nor a whole number next to a bound fits or when it is written like
-`1.0`, several schemas for the same value, and a property with a keyword `repair` does not know, such as your own
-`x-...`.
+`1.0`, several schemas for the same value, and a property with a keyword `repair` does not
+know, such as your own `x-...`.
 
 If any `$ref` leads to a place `repair` does not read, such as `components` or another
 document, it changes nothing in that schema, because what stands there may depend on any
 other part. The same goes for a schema with references and a `$id` below the root (in
 draft-04, an `id`), which can change where they lead.
 
-`repair` reads every schema as JSON Schema draft 2020-12. If `$schema` names an older
-draft, it works out no example from `prefixItems` or a list in `items`, because older
-drafts read those differently, and leaves the property for you. If a part has a `$schema`
-of its own that names another draft than the root, `repair` leaves that part and
-everything it uses as they are, and also a property outside it that needs an example from
-it. Where `$schema` names draft-03, it changes nothing in the whole schema.
+`repair` reads every schema as JSON Schema draft 2020-12. If `$schema` names draft-04,
+draft-06, draft-07 or 2019-09, it works out no example from `prefixItems` or a list in
+`items`, because those drafts read them differently, and leaves the property for you.
+
+`repair` changes nothing in a schema that is not all in one of these five drafts, and says
+which `$schema` is the reason. There are two cases:
+
+- A part has a `$schema` that names another draft than the root. A root without `$schema`
+  counts as 2020-12.
+- A `$schema`, at the root or in a part, is not the address of one of the five drafts, such
+  as `https://json-schema.org/draft/2020-12/schema`. That goes for a dialect of your own,
+  for draft-03, and for `http://json-schema.org/schema#`, which names no draft.
 
 ## Use in CI
 

@@ -75,11 +75,12 @@ schema.
   `repair` does not read, such as `components`, it changes nothing. `repair` keeps at
   least one value that fits today; it does not promise that every value that fits today
   still fits.
-- **`repair` leaves a part in another draft alone.** If a part has a `$schema` of its own
-  that names another draft than the root, that part, what it uses, and a property that
-  needs an example from it are left for you. `repair` used to read the part as draft
-  2020-12 and could require a property that cannot have a value. If draft-03 is named
-  anywhere, it changes nothing.
+- **`repair` changes nothing in a schema that is not all in one draft it knows.** It knows
+  draft-04, draft-06, draft-07, 2019-09 and 2020-12, by their exact addresses. If a part
+  has a `$schema` that names another draft than the root, or if any `$schema` is something
+  else, such as a dialect of your own, draft-03 or `http://json-schema.org/schema#`, all
+  of it is left for you, and the `MANUAL` line says what to do. `repair` used to read such
+  schemas as draft 2020-12 and could require a property that cannot have a value.
 - **`repair` reports `true` or `false` as the whole schema** as a place left for you, for
   OpenAI and Cohere. `lint` had an error there, and `repair` said `manual_required=0`.
 - **Schemas with thousands of definitions no longer run out of memory.** The search for

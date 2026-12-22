@@ -5,8 +5,12 @@
 
 from __future__ import annotations
 
+import enum
 import json
 import random
+import sys
+from collections import OrderedDict
+from decimal import Decimal
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -63,7 +67,7 @@ _REUSED = _open({"a": STRING}, ("a",))
 _HERE, _NOT_HERE = "https://example.com/s", "https://example.com/not"
 NOT_A = {"not": {"$ref": "#/$defs/A"}}
 
-_DRAFT_3, _DRAFT_4, _DRAFT_7 = (f"http://json-schema.org/draft-0{n}/schema#" for n in (3, 4, 7))
+_DRAFT_4, _DRAFT_7 = (f"http://json-schema.org/draft-0{n}/schema#" for n in (4, 7))
 _DRAFT_2020 = "https://json-schema.org/draft/2020-12/schema"
 # One item of any kind today. No value at all up to draft 2019-09, which has no
 # ``prefixItems``, so that ``items: false`` allows no item.
@@ -394,54 +398,15 @@ CASES: dict[str, tuple[dict, object, set[str]]] = {
         [5, 0],
         {"anthropic", "cohere"},
     ),
-    # A part with a ``$schema`` of its own is read in that draft, and so is what it uses.
     "a part in an older draft": (
         _closed({"v": {"$id": "https://example.com/v", **_OLD_PAIR}}, **{"$schema": _DRAFT_2020}),
         {},
         {"openai"},
     ),
-    "a part in an older draft, behind a reference": (
-        _closed({"v": {"$ref": "#/$defs/V"}}, **{"$defs": {"V": _OLD_PAIR}}), {}, {"openai"},
-    ),
-    "a property inside a part in an older draft": (
-        _closed({"v": _closed({"p": _PAIR}, **{"$schema": _DRAFT_7})}, ("v",)),
-        {"v": {}},
-        {"openai"},
-    ),
-    "a definition inside a part in an older draft": (
-        _closed(
-            {"v": {**_closed({"p": {"$ref": "#/properties/v/$defs/O"}}, ("p",)),
-                   "$schema": _DRAFT_7, "$defs": {"O": _closed({"q": _PAIR})}}},
-            ("v",),
-        ),
-        {"v": {"p": {}}},
-        {"openai"},
-    ),
-    "a definition that a part in an older draft uses": (
-        _closed(
-            {"v": {"$schema": _DRAFT_7, "$ref": "#/$defs/O"}, "w": {"$ref": "#/$defs/O"}},
-            ("v", "w"),
-            **{"$defs": {"O": _closed({"p": _PAIR})}},
-        ),
-        {"v": {}, "w": {}},
-        {"openai"},
-    ),
-    "minProperties, and a part in an older draft": (
-        _open({"v": _OLD_PAIR}, minProperties=1),
-        {"k": 1},
-        {"openai", "anthropic"},
-    ),
-    "a constraint that a part in draft-03 turns around": (
-        _closed(
-            {"v": {"$schema": _DRAFT_3, "disallow": [{"$ref": "#/$defs/A"}]}},
-            ("v",),
-            **{"$defs": {"A": {"minimum": 5}}},
-        ),
-        {"v": 1},
-        {"anthropic", "cohere"},
-    ),
     "a number with a point, which is no integer in draft-04": (
-        _closed({"v": {"$schema": _DRAFT_4, "type": "integer", "enum": [1.0]}}), {}, {"openai"},
+        _closed({"v": {"type": "integer", "enum": [1.0]}}, **{"$schema": _DRAFT_4}),
+        {},
+        {"openai"},
     ),
 }
 
@@ -516,65 +481,130 @@ def test_repair_leaves_arrays_that_an_older_draft_reads_differently(draft):
         assert fixed["required"] == required
 
 
-def test_repair_leaves_a_part_in_another_draft_and_says_why():
-    old_part = {**_open({"q": {**STRING, "minLength": 1}}), "$schema": _DRAFT_7}
-    schema = _open({"v": old_part, "w": _open({"q": STRING})}, ("v",))
-    for root in ({}, {"$schema": _DRAFT_2020}):
-        fixed, report = repair({**root, **schema}, "openai")
-        assert fixed["properties"]["v"] == old_part
-        # Everything else is repaired, also above that part.
-        assert fixed == {**root, **_closed({"v": old_part, "w": _closed({"q": STRING}, ("q",))},
-                                           ("v", "w"))}  # fmt: skip
-        assert set(report["manual_reasons"].values()) == {
-            "the part at #/properties/v names a draft of its own in '$schema', and repair reads "
-            "the whole schema in one draft. Next: write that part for the draft of the whole "
-            "schema and take its '$schema' out, then run repair again"
-        }
-    assert repair(schema, "cohere")[0] == schema  # which would drop ``minLength``
-    # Not required yet: the line above the part names the part too.
-    (reason,) = repair(_closed({"v": _OLD_PAIR}), "openai")[1]["manual_reasons"].values()
-    assert "the part at #/properties/v names a draft of its own" in reason
+def _assert_nothing_changed(schema: dict, says: str) -> None:
+    """Every provider that wants something fixed says the same about all of it."""
+    lines = set()
+    for provider in PROVIDERS:
+        fixed, report = repair(schema, provider)
+        assert fixed == schema and report["auto_fixed"] == [], provider
+        lines |= set(report["manual_reasons"].values())
+    (line,) = (line for line in lines if not line.startswith("there is no automatic fix"))
+    assert line.startswith("repair changed nothing in this schema, because ")
+    assert says in line and line.endswith(", then run repair again")
+
+
+_OLD_OBJECT = {"$schema": _DRAFT_7, **_open({"q": STRING})}
+# Where a part in another draft can stand. Each schema has other places to fix as well.
+MIXED = {
+    "a property": _open({"v": _OLD_OBJECT, "w": _open({"q": STRING})}),
+    "additionalProperties": _open({"w": STRING}, additionalProperties=_OLD_OBJECT),
+    "inside additionalProperties": _open(additionalProperties={"items": _OLD_OBJECT}),
+    "items": _open({"w": {"type": "array", "items": _OLD_OBJECT}}),
+    "a branch": _open({"w": {"anyOf": [_OLD_OBJECT, {"type": "null"}]}}),
+    "a definition that nothing uses": _open({"w": STRING}, **{"$defs": {"D": _OLD_OBJECT}}),
+    "a definition in a definition": _open(
+        {"w": STRING}, **{"$defs": {"D": {**STRING, "$defs": {"E": _OLD_OBJECT}}}}
+    ),
+}
+
+
+@pytest.mark.parametrize("name", MIXED)
+@pytest.mark.parametrize("root", [None, _DRAFT_2020, _DRAFT_4])
+def test_repair_changes_nothing_if_a_part_is_in_another_draft(name, root):
+    schema = MIXED[name] if root is None else {**MIXED[name], "$schema": root}
+    read_as = "draft-04" if root == _DRAFT_4 else "draft 2020-12"
+    _assert_nothing_changed(schema, f"names draft-07, and the root is read as {read_as}")
     # The step the line names works.
-    del old_part["$schema"]
+    fixed, report = repair({**schema, "$schema": _DRAFT_7}, "openai")
+    assert report["manual_reasons"] == {} and fixed["additionalProperties"] is False
+
+
+_KNOWN = [
+    f"{scheme}://json-schema.org/{draft}/schema{end}"
+    for scheme in ("http", "https")
+    for draft in ("draft-04", "draft-06", "draft-07", "draft/2019-09", "draft/2020-12")
+    for end in ("", "#")
+]
+
+
+@pytest.mark.parametrize("name", _KNOWN)
+def test_repair_works_in_every_known_draft(name):
+    part = {**_open({"q": STRING}), "$schema": name.replace("https:", "http:").rstrip("#")}
+    schema = {**_open({"v": part}), "$schema": name}
+    fixed, report = repair(schema, "openai")
+    assert report["manual_reasons"] == {}
+    assert fixed["required"] == ["v"] and fixed["properties"]["v"]["required"] == ["q"]
+
+
+def test_a_part_may_name_the_draft_that_a_root_without_one_is_read_in():
+    schema = _open({"v": {**_open({"q": STRING}), "$schema": _DRAFT_2020}})
     assert repair(schema, "openai")[1]["manual_reasons"] == {}
 
 
 @pytest.mark.parametrize(
-    ("root", "part"),
+    "name",
     [
-        (_DRAFT_2020, _DRAFT_2020),
-        (None, _DRAFT_2020),
-        (None, _DRAFT_2020 + "#"),
-        (_DRAFT_7, "https://json-schema.org/draft-07/schema"),
+        "https://example.com/draft/2020-12/internal-meta",
+        "https://example.com/draft/2020-12/schema",
+        "https://json-schema.org.example.com/draft/2020-12/schema",
+        "https://json-schema.org/draft/2020-12/schema#/$defs/x",
+        "https://json-schema.org/draft/2020-12/schema?x",
+        "https://json-schema.org/draft/2020-12/schema\n",
+        "https://json-schema.org/draft/2020-12/meta/core",
+        "https://json-schema.org/draft/2021-01/schema",
+        "https://json-schemaXorg/draft/2020-12/schema",
+        "http://json-schema.org/schema#",
+        "http://json-schema.org/draft-03/schema#",  # has keywords that repair does not read
+        "http://json-schema.org/draft-05/schema#",
+        "draft/2020-12",
+        "draft-07",
+        "",
+        None,
+        5,
+        [_DRAFT_2020],
     ],
+    ids=repr,
 )
-def test_a_part_that_names_the_draft_of_the_whole_schema_is_repaired(root, part):
-    schema = {**_open({"v": {**_open({"q": STRING}), "$schema": part}}), "$schema": root}
-    if root is None:
-        del schema["$schema"]
+@pytest.mark.parametrize("root", [None, _DRAFT_2020, _DRAFT_7])
+def test_repair_changes_nothing_under_a_schema_name_it_does_not_know(name, root):
+    schema = {**_open({"v": _PAIR}), "$schema": name}
+    _assert_nothing_changed(schema, f"'$schema' at # is {name!r}, which is not a draft that")
+    # The step the line names works.
+    assert repair({**schema, "$schema": _DRAFT_2020}, "openai")[1]["manual_reasons"] == {}
+    schema = _open({"v": {"$schema": name, **_PAIR}, "w": _open()})
+    schema |= {"$schema": root} if root else {}
+    _assert_nothing_changed(schema, f"'$schema' at #/properties/v is {name!r}, which is not")
+
+
+def test_a_property_called_schema_names_no_draft():
+    schema = _open({"$schema": STRING, "v": {"enum": [{"$schema": "x"}]}})
     fixed, report = repair(schema, "openai")
-    assert report["manual_reasons"] == {}
-    assert fixed["properties"]["v"]["required"] == ["q"]
+    assert report["manual_reasons"] == {} and fixed["required"] == ["$schema", "v"]
 
 
-@pytest.mark.parametrize("at_root", [True, False])
-def test_repair_changes_nothing_where_draft_03_is_named(at_root):
-    """It has ``disallow`` and ``extends``, which are not read as schemas here."""
-    part = {"disallow": [{"$ref": "#/$defs/A"}]}
-    schema = _closed({"v": part}, ("v",), **{"$defs": {"A": {"minimum": 5}}})
-    (schema if at_root else part)["$schema"] = _DRAFT_3
-    fixed, report = repair(schema, "anthropic")
-    assert fixed == schema
-    (reason,) = report["manual_reasons"].values()
-    assert "names draft-03" in reason and " Next: " in reason
+@pytest.mark.parametrize("root", [None, _DRAFT_7])
+def test_the_work_grows_with_the_schema_and_not_with_its_square(root):
+    """Counts function calls, which are the same on every machine."""
 
+    def calls(size: int) -> int:
+        names = [f"D{i}" for i in range(size)]
+        part = {"$schema": _DRAFT_7, "definitions": {name: _open({"q": STRING}) for name in names}}
+        schema = _open({"w": STRING}, **{"$defs": {"D": part}})
+        schema |= {"$schema": root} if root else {}
+        count = 0
 
-def test_an_id_in_a_draft_04_part_can_change_where_references_lead():
-    part = {"$schema": _DRAFT_4, "id": "https://example.com/v", "$ref": "#/definitions/A"}
-    schema = {**_open({"v": part}, ("v",)), "definitions": {"A": _open()}}
-    fixed, report = repair(schema, "openai")
-    assert fixed == schema
-    assert all("'id' at #/properties/v" in reason for reason in report["manual_reasons"].values())
+        def counted(_frame, event, _arg):
+            nonlocal count
+            count += event == "call"
+
+        sys.setprofile(counted)
+        try:
+            Safety(schema)
+        finally:
+            sys.setprofile(None)
+        return count
+
+    assert calls(800) < 2.5 * calls(400)
 
 
 @pytest.mark.parametrize("draft", [_DRAFT_4, _DRAFT_7])
@@ -584,6 +614,71 @@ def test_a_number_with_a_point_is_not_shown_to_be_an_integer(draft):
     assert fixed == schema and report["manual_required"]
     schema["properties"]["v"]["type"] = "number"
     assert repair(schema, "openai")[0]["required"] == ["v"]
+
+
+class Code(enum.IntEnum):
+    OK = 1
+
+
+class Color(enum.StrEnum):
+    RED = "red"
+
+
+class Ratio(float):
+    pass
+
+
+class Plain(enum.Enum):
+    A = 1
+
+
+@pytest.mark.parametrize(
+    ("value", "types"),
+    [
+        (Code.OK, {"integer", "number"}),
+        (True, {"boolean"}),
+        (Ratio(0.5), {"number"}),
+        (Ratio(2.0), {"number"}),  # no integer in draft-04
+        (Color.RED, {"string"}),
+        (("a", 1), {"array"}),
+        (OrderedDict(a=1), {"object"}),
+        (None, {"null"}),
+        # Not JSON, so nothing is known about them.
+        (Plain.A, set()),
+        (Decimal(1), set()),
+        (float("nan"), set()),
+        (float("inf"), set()),
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("keyword", ["enum", "const"])
+def test_a_python_value_counts_as_what_json_makes_of_it(keyword, value, types):
+    """Schemas built in Python can hold more than ``json.loads`` returns."""
+    constant = [value] if keyword == "enum" else value
+    for name in ("null", "boolean", "integer", "number", "string", "array", "object"):
+        fixed, report = repair(_closed({"v": {"type": name, keyword: constant}}), "openai")
+        assert (fixed["required"] == ["v"]) is (name in types), name
+        left = "openai-all-properties-required @ #/properties/v" in report["manual_required"]
+        assert left is (name not in types), name
+        if types:
+            (still_fits,) = _as_json({"v": value} if name in types else {})
+            assert _valid(json.loads(json.dumps(fixed)), still_fits), name
+
+
+def _as_json(*values: object) -> list:
+    return json.loads(json.dumps(values))
+
+
+@pytest.mark.parametrize("keyword", ["enum", "const"])
+def test_a_tuple_is_an_array_that_describes_its_items(keyword):
+    pair = ({"k": 1},)
+    items = {"type": "array", "items": _open(), keyword: pair if keyword == "const" else [pair]}
+    schema = _closed({"v": items}, ("v",))
+    (value,) = _as_json({"v": pair})
+    for provider in ("openai", "anthropic"):
+        fixed, report = repair(schema, provider)
+        assert _valid(json.loads(json.dumps(fixed)), value)
+        assert report["manual_required"]
 
 
 # Properties that can have a value, but not one that repair can work out.
