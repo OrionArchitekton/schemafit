@@ -3,13 +3,13 @@
 Status: DRAFT for Dan to edit and post. Planned for Wed Oct 28, 2026.
 Not posted anywhere.
 
-## Title (chosen; 76 chars, HN limit is 80)
+## Title (chosen; 77 chars, HN limit is 80)
 
-Show HN: Schemafit, a linter for JSON schemas that LLM providers will reject
+Show HN: Schemafit, check LLM JSON schemas against providers' published rules
 
 Alternates (not used):
 
-- Show HN: Schemafit, catch LLM schema 400s in CI before they hit production (74)
+- Show HN: Schemafit, a static check of LLM tool schemas for your CI (66)
 - Show HN: Lint your LLM tool schemas against OpenAI, Anthropic, Gemini rules (75)
 
 URL: https://github.com/OrionArchitekton/schemafit
@@ -19,9 +19,9 @@ URL: https://github.com/OrionArchitekton/schemafit
 I kept hitting the same bug: a JSON schema for structured output or a tool
 definition works on one provider and returns a 400 on another. OpenAI strict
 mode wants `additionalProperties: false` and every property in `required`.
-Anthropic's structured-output path rejects `minimum`, `pattern`, `format`, and
-other validation keywords. Cohere rejects `oneOf` and length limits. The error
-usually tells you the request failed, not which keyword caused it.
+Anthropic's structured outputs want the same `additionalProperties: false`, and
+their docs list `minimum`, `oneOf` and recursive `$defs` as errors. Cohere lists
+`oneOf` and length limits as unsupported. You find out when the request fails.
 
 schemafit is a small CLI that checks a schema against each provider's documented
 rules before you ship it. It prints the JSON Pointer path, the keyword, and a
@@ -33,14 +33,15 @@ Try it without installing anything (needs uv):
 
     echo '{"type":"object","additionalProperties":false,"properties":{"sku":{"type":"string","pattern":"^[A-Z]{3}-[0-9]{4}$"},"qty":{"type":"integer","minimum":1}},"required":["sku","qty"]}' | uvx schemafit lint - --provider openai,anthropic,gemini,mistral,cohere
 
-That schema passes OpenAI, Gemini, and Mistral, and fails Anthropic and Cohere.
+The check finds nothing against the OpenAI, Gemini and Mistral rules, and one error
+each for Anthropic and Cohere (`minimum`).
 
-I ran it over 50 public schemas from cookbooks, agent frameworks, and MCP
-servers. 44 would fail at least one provider, but most of that is OpenAI strict
-mode: those 44 are exactly the schemas strict mode rejects, mostly for a missing
-`additionalProperties: false`.
-If you don't use strict mode, the numbers that matter are Anthropic (6 of 50)
-and Cohere (13 of 50). The corpus and script are in `benchmarks/`.
+I ran the same static check over 50 public schemas from cookbooks, agent frameworks,
+and MCP servers. It compares them with the published rules; I sent none of them to a
+provider. 45 break a strict-mode rule of at least one provider, mostly a missing
+`additionalProperties: false`. If you use neither OpenAI strict mode nor Anthropic
+structured outputs, the number that matters is Cohere: the check finds an error in
+13 of the 50. The list of sources and the script are in `benchmarks/`.
 
 Limits I know about: the rules are static, so they lag when a provider changes
 its docs. Gemini's rules are warnings only, because its schema support changed

@@ -31,7 +31,8 @@ now fails only a malformed `required`.
 - **Anthropic: the opt-in live probe sends the tool with `strict: true`.** Without it,
   the limits these rules describe do not apply, and an accepted request proved
   little. The default model is now `claude-haiku-5-5`, because the earlier one is
-  retired. The README says what `--live-verify` proves and what it does not.
+  retired, and the request asks for API version `2026-10-21`, as in the docs for strict
+  tools. The README says what `--live-verify` proves and what it does not.
 - **`repair` keeps your key order.** It used to sort every key, and models write
   properties in schema order. Names added to `required` follow property order.
 - **`repair` makes a change only if it can show that something the schema accepts
@@ -40,12 +41,20 @@ now fails only a malformed `required`.
   impossible, or by closing an object that needs a name it does not list
   (`required`, `minProperties`, an object `const` or `enum`, a second schema for the
   same value, a `$ref` into the part that is replaced, and similar). Those places are
-  now left for you, so expect more `MANUAL` lines. `repair` keeps at least one value
-  that fits today; it does not promise that every value that fits today still fits.
+  now left for you, so expect more `MANUAL` lines. If any `$ref` leads to a place
+  `repair` does not read, such as `components`, it changes nothing. `repair` keeps at
+  least one value that fits today; it does not promise that every value that fits today
+  still fits.
 - **`repair` goes on until it finds nothing more to fix**, so a second run changes
   nothing, unless the first one dropped a constraint: then a property it left as
   impossible can have become possible.
 - **`repair` no longer edits two places when one Python object is used in both.**
+- **Every place has an entry of its own in the output.** `/` and `~` in a property name
+  are escaped in pointers, as JSON Pointer asks: a property `a/b` is now reported as
+  `#/properties/a~1b`. In the report of `repair`, an entry about closing an object names
+  the object, not its `additionalProperties`.
+- **`repair` no longer lists a change as lossy when nothing is lost**, for example when it
+  drops `uniqueItems: false`.
 - **A `required` that is not a list of strings is an error for every provider.**
   It used to crash the OpenAI and Mistral checks or pass unnoticed, for example
   `"required": true` on a property.
@@ -68,9 +77,10 @@ now fails only a malformed `required`.
   `uniqueItems`, `contains`, `allOf`), and `anyOf` or `oneOf` beside `type`.
 - **Cohere warnings:** regex anchors and lookarounds in `pattern`, and `format`
   values outside the documented four.
-- `repair` says what each change costs and why it left each place: in `LOSSY` and
-  `MANUAL` lines in the CLI, and as `lossy_reasons` and `manual_reasons` in the report
-  of the Python function. For example: "a value that leaves out 'x' no longer fits".
+- `repair` says what each change costs, and for each place it left why and what to do
+  next: in `LOSSY` and `MANUAL` lines in the CLI, and as `lossy_reasons` and
+  `manual_reasons` in the report of the Python function. For example: "a value that
+  leaves out 'x' no longer fits".
 - New rule kinds for value-aware and structural checks, listed in
   `CONTRIBUTING.md`. Existing kinds and rule files work as before.
 - `benchmarks/RESULTS-2026-12-21.md`: the same 50 schemas under the old and the
@@ -102,8 +112,9 @@ now fails only a malformed `required`.
 - GitHub Action and pre-commit examples pinned to `v0.5.0` (was `v0.1.0`).
 - README links to `benchmarks/` and `schemafit/rules/` are absolute, so they
   resolve on the PyPI project page.
-- README notes that the 88% headline is the OpenAI strict-mode number, and
-  gives the Anthropic and Cohere numbers for teams not using strict mode.
+- README notes that the 88% headline, a static check against published rules, is
+  the OpenAI strict-mode number, and gives the numbers of the same check for
+  Anthropic and Cohere for teams not using strict mode.
 - New `docs/launch/`: Show HN draft and draft tag notes for this release.
 
 ## [0.5.0] - 2026-06-28

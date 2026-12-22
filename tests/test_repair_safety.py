@@ -14,6 +14,9 @@ from referencing import Registry
 from referencing.jsonschema import DRAFT202012
 
 from schemafit import PROVIDERS, repair
+from schemafit.linter import load_rule_pack
+from schemafit.model import Finding
+from schemafit.safety import Safety
 
 STRING = {"type": "string"}
 INTEGER = {"type": "integer"}
@@ -22,8 +25,12 @@ INTEGER = {"type": "integer"}
 _ELSEWHERE = "https://example.com/other"
 # With a registry of its own, jsonschema never downloads a remote ``$ref``. The other
 # document points back at this one, which schemafit cannot know.
-_REGISTRY = Registry().with_resource(
-    _ELSEWHERE, DRAFT202012.create_resource({"$ref": "https://example.com/s#/$defs/X"})
+_REGISTRY = Registry().with_resources(
+    (uri, DRAFT202012.create_resource(contents))
+    for uri, contents in (
+        (_ELSEWHERE, {"$ref": "https://example.com/s#/$defs/X"}),
+        ("https://example.com/not", {"not": {"$ref": "https://example.com/s#/$defs/A"}}),
+    )
 )
 
 
@@ -50,6 +57,16 @@ def _closed(properties: dict | None = None, required: tuple = (), **more: object
 
 # One Python object used in two places, as code that builds schemas often does.
 _REUSED = _open({"a": STRING}, ("a",))
+
+# Another document, which points back into the schema at hand.
+_HERE, _NOT_HERE = "https://example.com/s", "https://example.com/not"
+NOT_A = {"not": {"$ref": "#/$defs/A"}}
+
+
+def _into_replaced(ref: str, replaced: dict) -> dict:
+    """An open object with a property that refers into its ``additionalProperties``."""
+    return {**_open({"x": {"$ref": ref}}, ("x",)), "additionalProperties": replaced}
+
 
 # name -> (schema, a value it accepts, providers whose repair has to leave something)
 CASES: dict[str, tuple[dict, object, set[str]]] = {
@@ -215,6 +232,11 @@ CASES: dict[str, tuple[dict, object, set[str]]] = {
     ),
     "const": ({"type": "object", "const": {"a": 1}}, {"a": 1}, {"openai", "anthropic"}),
     "enum": ({"type": "object", "enum": [{"a": 1}]}, {"a": 1}, {"openai", "anthropic"}),
+    "an array as const": (
+        {"type": "array", "items": _open({}), "const": [{"k": 1}]},
+        [{"k": 1}],
+        {"openai", "anthropic"},
+    ),
     "const further up": (
         {"const": {"x": {"k": 1}}, "properties": {"x": {"type": "object"}}},
         {"x": {"k": 1}},
@@ -241,6 +263,87 @@ CASES: dict[str, tuple[dict, object, set[str]]] = {
             "$defs": {"A": _open({"a": STRING}, ("a",)), "B": _open({"b": STRING}, ("b",))},
         },
         {"a": "x", "b": "x"},
+        {"openai", "anthropic"},
+    ),
+    # A reference that leads to a place repair does not read.
+    "not, in an unknown keyword": (
+        {"$ref": "#/x", "x": NOT_A, "$defs": {"A": {"minimum": 5}}},
+        1,
+        {"anthropic", "cohere"},
+    ),
+    "not, and an $anchor that reads like its path": (
+        {"$ref": "#/x", "x": NOT_A, "$defs": {"A": {"minimum": 5}, "B": {"$anchor": "/x"}}},
+        1,
+        {"anthropic", "cohere"},
+    ),
+    "allOf, in components": (
+        {
+            **_closed({"u": {"$ref": "#/components/schemas/User"}}, ("u",)),
+            "components": {
+                "schemas": {"User": {"allOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}]}}
+            },
+            "$defs": {"A": _open({"a": STRING}, ("a",)), "B": _open({"b": STRING}, ("b",))},
+        },
+        {"u": {"a": "x", "b": "x"}},
+        {"openai", "anthropic"},
+    ),
+    "not, in a group of definitions": (
+        {"$ref": "#/$defs/group/Item", "$defs": {"group": {"Item": NOT_A}, "A": {"minimum": 5}}},
+        1,
+        {"anthropic", "cohere"},
+    ),
+    "not, in an example": (
+        {"$ref": "#/examples/0", "examples": [NOT_A], "$defs": {"A": {"minimum": 5}}},
+        1,
+        {"anthropic", "cohere"},
+    ),
+    "not, in another document": (
+        {"$id": _HERE, "$ref": _NOT_HERE, "$defs": {"A": {"minimum": 5}}},
+        1,
+        {"anthropic", "cohere"},
+    ),
+    "a reference to the value of a keyword": (
+        _closed(
+            {
+                "x": {"$ref": "#/properties/y/uniqueItems"},
+                "y": {"type": "array", "uniqueItems": True},
+            },
+            ("x", "y"),
+        ),
+        {"x": 1, "y": []},
+        {"openai", "anthropic", "cohere"},
+    ),
+    # A reference into what closing the object replaces.
+    "$ref into $defs there": (
+        _into_replaced("#/additionalProperties/$defs/X", {"$defs": {"X": {}}}),
+        {"x": 1},
+        {"openai", "anthropic"},
+    ),
+    "$ref into definitions there": (
+        _into_replaced("#/additionalProperties/definitions/X", {"definitions": {"X": {}}}),
+        {"x": 1},
+        {"openai", "anthropic"},
+    ),
+    "$ref to an escaped name there": (
+        _into_replaced("#/additionalProperties/$defs/a~1b~0c%20d", {"$defs": {"a/b~c d": {}}}),
+        {"x": 1},
+        {"openai", "anthropic"},
+    ),
+    "$ref to an $anchor there": (
+        _into_replaced("#deep", {"$defs": {"X": {"$anchor": "deep"}}}),
+        {"x": 1},
+        {"openai", "anthropic"},
+    ),
+    "$ref to a boolean there": (
+        _into_replaced("#/additionalProperties/$defs/X", {"$defs": {"X": True}}),
+        {"x": 1},
+        {"openai", "anthropic"},
+    ),
+    "$ref into $defs deeper there": (
+        _into_replaced(
+            "#/additionalProperties/items/$defs/X", {"items": {"$defs": {"X": {}}}}
+        ),
+        {"x": 1},
         {"openai", "anthropic"},
     ),
     "one object used in two places": (
@@ -289,6 +392,16 @@ def test_repair_leaves_what_it_cannot_show_is_safe(name):
             assert report["manual_required"], provider
 
 
+def test_repair_leaves_a_schema_with_an_anchor_that_is_used_twice():
+    """Not in CASES, because it is not defined which of the two a reference means."""
+    schema = {
+        **_into_replaced("#deep", {"$defs": {"X": {"$anchor": "deep"}}}),
+        "unevaluatedProperties": {"$anchor": "deep", **STRING},
+    }
+    for provider in PROVIDERS:
+        assert repair(schema, provider)[0] == schema
+
+
 # Properties that can have a value, but not one that repair can work out.
 UNDECIDED = {
     "a pattern": {**STRING, "pattern": "^[a-z]+$"},
@@ -305,7 +418,11 @@ def test_repair_leaves_what_it_cannot_decide(name):
     fixed, report = repair(schema, "openai")
     assert fixed["required"] == ["a"]
     assert report["manual_reasons"] == {
-        "openai-all-properties-required @ #/properties/b": "no value for it could be worked out"
+        "openai-all-properties-required @ #/properties/b": (
+            "no value for 'b' could be worked out. Next: if it can have one, let it also be null "
+            "and run repair again, or add 'b' to 'required' yourself. "
+            "If it cannot, take it out of 'properties'"
+        )
     }
 
 
@@ -331,10 +448,129 @@ def test_repair_says_in_words_what_no_longer_fits():
             "a value that leaves out 'a' no longer fits"
         ),
         "openai-no-uniqueItems @ #/properties/b/uniqueItems": (
-            "'uniqueItems' is no longer checked, so more values fit"
+            "a value that only 'uniqueItems' ruled out now fits"
         ),
     }
     assert sorted(report["lossy_reasons"]) == sorted(report["lossy"])
+
+
+@pytest.mark.parametrize(
+    ("provider", "schema"),
+    [
+        ("anthropic", {"type": "array", "uniqueItems": False}),
+        ("cohere", {**STRING, "minLength": 0}),
+        ("cohere", {"type": "array", "minItems": 0}),
+    ],
+)
+def test_dropping_a_constraint_that_checks_nothing_is_not_lossy(provider, schema):
+    fixed, report = repair(_closed({"a": schema}, ("a",)), provider)
+    assert fixed["properties"]["a"] == {"type": schema["type"]}
+    assert len(report["auto_fixed"]) == 1
+    assert report["lossy"] == [] and report["lossy_reasons"] == {}
+
+
+def test_every_place_has_an_entry_of_its_own():
+    """A name that reads like a path, and an object inside ``additionalProperties``."""
+    schema = _open(
+        {
+            "a": _open({"b": STRING}),
+            "a/properties/b": STRING,
+            "k": _open(required=("x",), additionalProperties=_open(required=("y",))),
+        }
+    )
+    fixed, report = repair(schema, "openai")
+    assert set(report["auto_fixed"]) == {
+        "openai-additional-properties-false @ #",
+        "openai-additional-properties-false @ #/properties/a",
+        "openai-all-properties-required @ #/properties/a",
+        "openai-all-properties-required @ #/properties/a/properties/b",
+        "openai-all-properties-required @ #/properties/a~1properties~1b",
+    }
+    assert set(report["manual_required"]) == {
+        "openai-additional-properties-false @ #/properties/k",
+        "openai-additional-properties-false @ #/properties/k/additionalProperties",
+        "openai-all-properties-required @ #/properties/k",
+    }
+    assert fixed["required"] == ["a", "a/properties/b"]
+
+
+_A = _open({"a": STRING}, ("a",))
+_B = _open({"b": STRING}, ("b",))
+_AB = _open({"a": STRING, "b": STRING}, ("a", "b"))
+_PATTERN = {**STRING, "pattern": "^a"}
+_ITEMS = {"type": "array", "items": _open(), "minItems": 2}
+# (what the line has to say, the schema, the schema after the step the line names)
+STEPS = [
+    ("not follow '$ref' to '#/x' at #/properties/v", {"$ref": "#/x"}, {"$ref": "#/$defs/A"}),
+    ("used by 'oneOf' at #/properties/v", {"oneOf": [_A, _B]}, {"anyOf": [_A, _B]}),
+    ("used by 'not' at #/properties/v", {"allOf": [{"not": _B}, _A]}, _A),
+    ("used by 'if' at #/properties/v", {"if": _A, "then": _B}, {"anyOf": [_AB, _B]}),
+    ("'allOf' at #/properties/v", {"allOf": [_A, _B]}, _AB),
+    ("'anyOf' at #/properties/v", {**_A, "anyOf": [_B, _AB]}, {"anyOf": [_AB, _AB]}),
+    ("'$ref' at #/properties/v", {**_B, "$ref": "#/$defs/A"}, _AB),
+    ("know 'x-ui' at #/properties/v", {"$ref": "#/$defs/A", "x-ui": "card"}, {"$ref": "#/$defs/A"}),
+    ("'patternProperties' at #/properties/v", {**_A, "patternProperties": {"^b$": STRING}}, _AB),
+    ("'propertyNames' at #/properties/v", {**_A, "propertyNames": STRING}, _A),
+    ("'dependentRequired' at #/properties/v", {**_A, "dependentRequired": {"a": ["b"]}}, _AB),
+    ("'const' at #/properties/v", {"type": "object", "const": {"a": "x"}}, _A),
+    ("'b' is required but not in", _open({"a": STRING}, ("a", "b")), _AB),
+    ("'minProperties' is 2, and only 1", {**_A, "minProperties": 2}, {**_AB, "minProperties": 2}),
+    (
+        "'maxProperties' is 1, and requiring every property needs 2",
+        _open({"a": STRING, "b": STRING}, maxProperties=1),
+        _open({"a": STRING, "b": STRING}, maxProperties=2),
+    ),
+    ("'b' is 'int' in 'properties'", _open({"b": "int"}), _open({"b": INTEGER})),
+    (
+        "no value for 'b' could be worked out",
+        _open({"b": _PATTERN}),
+        _open({"b": {**_PATTERN, "type": ["string", "null"]}}),
+    ),
+    ("had to differ until this run took", {**_ITEMS, "uniqueItems": True}, _ITEMS),
+    (
+        "the '$ref' at #/properties/v/properties/x leads into the 'additionalProperties'",
+        _into_replaced("#/properties/v/additionalProperties", STRING),
+        _open({"x": {"$ref": "#/$defs/A"}}, ("x",), additionalProperties=STRING),
+    ),
+]
+
+
+@pytest.mark.parametrize(("says", "schema", "after"), STEPS, ids=[says for says, *_ in STEPS])
+def test_a_manual_line_names_the_place_and_a_step_that_works(says, schema, after):
+    more = {"x": {"allOf": [_A]}, "$defs": {"A": _A}}
+    reasons = repair(_closed({"v": schema}, ("v",), **more), "openai")[1]["manual_reasons"]
+    assert any(says in reason and " Next: " in reason for reason in reasons.values()), reasons
+    report = repair(_closed({"v": after}, ("v",), **more), "openai")[1]
+    assert report["manual_reasons"] == {}
+
+
+def test_repair_can_remove_the_place_a_reason_is_about():
+    """Closing the root removes the array whose items had to differ."""
+    items = {**_ITEMS, "items": {"$ref": "#/$defs/A"}, "uniqueItems": True}
+    schema = _open(
+        {"b": {"type": "array", "uniqueItems": True}},
+        ("b",),
+        additionalProperties=items,
+        **{"$defs": {"A": _open()}},
+    )
+    fixed, report = repair(schema, "openai")
+    assert fixed["additionalProperties"] is False
+    assert list(report["manual_reasons"]) == ["openai-additional-properties-false @ #/$defs/A"]
+
+
+def test_every_rule_without_an_automatic_fix_has_a_step():
+    rules = [
+        (provider, rule)
+        for provider in PROVIDERS
+        for rule in load_rule_pack(provider)["rules"]
+        if rule["severity"] == "error" and rule["auto_repair"] == "manual"
+    ]
+    assert len(rules) > 20
+    for provider, rule in rules:
+        finding = Finding(
+            provider, rule["id"], rule["kind"], "#/a", "#/a", rule.get("keyword", "allOf"), ""
+        )
+        assert "change this yourself" not in Safety({}).why_not(finding, {}), rule["id"]
 
 
 # --- The rule in general: many random schemas --------------------------------------
@@ -351,6 +587,8 @@ _SCALARS: list[object] = [
 _REFS = [
     "#/$defs/X", "#/$defs/Y", "#/$defs/X", "#/$defs/Y", "#", "#why", "#/properties/a",
     "#/additionalProperties", "https://example.com/s#/$defs/X", _ELSEWHERE,
+    # Places repair does not read, and one that closing the root removes.
+    "#/x", "#/components/schemas/U", "#/additionalProperties/$defs/D",
 ]  # fmt: skip
 # The first one present says what an unlisted key may hold.
 _EXTRAS = ("additionalProperties", "unevaluatedProperties")
@@ -430,8 +668,10 @@ def _random_schema(rng: random.Random, depth: int) -> object:
 def _random_root(rng: random.Random) -> dict:
     root = _random_schema(rng, 3)
     root = dict(root) if isinstance(root, dict) else {"allOf": [root]}
+    if rng.random() < 0.1:
+        root = {"$ref": rng.choice(["#/x", "#/components/schemas/U"])}
     root["$defs"] = {
-        "X": _random_object(rng, 2),
+        "X": rng.choice(_SCALARS) if rng.random() < 0.2 else _random_object(rng, 2),
         "Y": {**_random_object(rng, 2), "$anchor": "why"},
     }
     # Every reference has to lead somewhere, or no validator can judge the schema.
@@ -442,19 +682,33 @@ def _random_root(rng: random.Random) -> dict:
         root.setdefault("additionalProperties", rng.choice([True, STRING, {"type": "object"}]))
     if '"#/properties/a"' in text:
         root.setdefault("properties", {}).setdefault("a", STRING)
+    if '"#/additionalProperties/$defs/D"' in text:
+        extra = root.get("additionalProperties")
+        extra = extra if isinstance(extra, dict) else rng.choice([{}, STRING, {"type": "object"}])
+        root["additionalProperties"] = {**extra, "$defs": {"D": rng.choice([True, {}, STRING])}}
+    x, y = {"$ref": "#/$defs/X"}, {"$ref": "#/$defs/Y"}
+    unread = [{"not": x}, {"not": y}, {"allOf": [x, y]}, {"oneOf": [x, y]}, {"items": x}]
+    if '"#/x"' in text:
+        root["x"] = rng.choice(unread)
+    if '"#/components/schemas/U"' in text:
+        root["components"] = {"schemas": {"U": rng.choice(unread)}}
+    if rng.random() < 0.1:
+        # Any place at all, also one that repair changes or that is not a schema.
+        places = [pointer for pointer, _node in _places(root).values()]
+        root["properties"] = {**root.get("properties", {}), "z": {"$ref": rng.choice(places)}}
     return root
 
 
 def _target(schema: dict, root: dict) -> object:
     """What the ``$ref`` of ``schema`` leads to."""
-    ref = str(schema.get("$ref", ""))
-    return {
-        "#": root,
-        "#why": root["$defs"]["Y"],
-        _ELSEWHERE: root["$defs"]["X"],
-        "#/properties/a": root.get("properties", {}).get("a"),
-        "#/additionalProperties": root.get("additionalProperties"),
-    }.get(ref, root["$defs"].get(ref[-1:]) if "/$defs/" in ref else None)
+    ref = schema.get("$ref")
+    if not isinstance(ref, str):
+        return None
+    ref = {"#why": "#/$defs/Y", _ELSEWHERE: "#/$defs/X"}.get(ref, ref)
+    found = root
+    for key in ref.partition("#")[2].split("/")[1:]:
+        found = found[int(key) if isinstance(found, list) else key]
+    return found
 
 
 def _circular(schema: object, root: dict, above: tuple = ()) -> bool:
@@ -579,9 +833,8 @@ def unexplained_loss(schema: dict, fixed: dict, report: dict, value: object) -> 
                 if name not in error.instance and name not in listed
             ]
         elif keyword == "additionalProperties" and old.get(keyword) is not False:
-            place = f"{pointer}/{keyword}" if keyword in old else pointer
             words = "a key that is not in properties"
-            needed = [(f"-additional-properties-false @ {place}", words)]
+            needed = [(f"-additional-properties-false @ {pointer}", words)]
         elif keyword == "unevaluatedProperties" or old.get(keyword) == node[keyword]:
             continue  # not changed by repair, or looked into above
         else:

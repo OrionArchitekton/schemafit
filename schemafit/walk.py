@@ -41,7 +41,8 @@ def escape(token: str) -> str:
     return token.replace("~", "~0").replace("/", "~1")
 
 
-def _unescape(token: str) -> str:
+def unescape(token: str) -> str:
+    """Undo ``escape``."""
     return token.replace("~1", "/").replace("~0", "~")
 
 
@@ -105,7 +106,7 @@ def resolve_pointer(root: object, pointer: str) -> object | None:
         return None
     node: object = root
     for raw in pointer[2:].split("/"):
-        token = _unescape(raw)
+        token = unescape(raw)
         if isinstance(node, list):
             try:
                 node = node[int(token)]

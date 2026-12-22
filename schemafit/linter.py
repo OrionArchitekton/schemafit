@@ -8,7 +8,7 @@ from importlib.resources import files
 from .model import Finding
 from .refs import follow_root_ref, is_external_ref, recursive_refs
 from .regex_features import regex_features
-from .walk import walk
+from .walk import escape, walk
 
 PROVIDERS: tuple[str, ...] = ("openai", "anthropic", "gemini", "mistral", "cohere")
 
@@ -182,7 +182,7 @@ def apply_rule(
                 for name in props:
                     if name not in required:
                         # Point at the property that should be required (resolves).
-                        out.append(mk(ptr, _join(_join(ptr, "properties"), name), name))
+                        out.append(mk(ptr, _join(_join(ptr, "properties"), escape(name)), name))
 
     elif kind == "forbidden_additional_properties_schema":
         for ptr, node, _ctx in nodes:

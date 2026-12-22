@@ -179,7 +179,7 @@ def _build_request(provider: str, schema: object) -> tuple[str, dict, dict]:
         }
         headers = {
             "x-api-key": key,
-            "anthropic-version": "2023-06-01",
+            "anthropic-version": "2026-10-21",
             "Content-Type": "application/json",
         }
     elif provider == "gemini":

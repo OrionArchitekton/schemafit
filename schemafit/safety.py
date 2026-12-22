@@ -12,6 +12,9 @@ There are three kinds of change:
 * Closing an object is safe if the value still fits without its unlisted keys.
 * Requiring a property is safe if an example for it can be worked out.
 
+If a reference leads to a place :mod:`.walk` does not read, nothing can be shown for the
+whole schema: what stands there may use any part of it.
+
 This keeps at least one value, not every value: one that leaves out a property which
 is now required no longer fits.
 
@@ -30,15 +33,53 @@ import math
 
 from .linter import required_names
 from .model import Finding
-from .refs import DEFS_KEYS, anchors_of, in_place, local_target, recursive_refs, uses
-from .walk import escape, resolve_pointer, walk
+from .refs import DEFS_KEYS, anchors_of, in_place, inside, local_target, recursive_refs, uses
+from .walk import escape, unescape, walk
 
-# Keywords that say something more about the value the schema beside them describes.
-_COMBINING = {
-    "$ref", "$dynamicRef", "$recursiveRef", "allOf", "anyOf", "oneOf", "not", "if", "then",
-    "else", "dependentSchemas", "dependentRequired", "dependencies", "patternProperties",
-    "propertyNames", "contains",
-}  # fmt: skip
+# Keywords that say something more about the value the schema beside them describes, with
+# what a person can do about each.
+_PER_CASE = "use 'anyOf' with one complete schema per case instead of {!r}"
+_STEPS = {
+    "not": "rewrite the schema without 'not'",
+    "if": _PER_CASE.format("if"),
+    "then": _PER_CASE.format("then"),
+    "else": _PER_CASE.format("else"),
+    "dependentSchemas": _PER_CASE.format("dependentSchemas"),
+    "dependentRequired": _PER_CASE.format("dependentRequired"),
+    "dependencies": _PER_CASE.format("dependencies"),
+    "oneOf": "change 'oneOf' to 'anyOf' (a value may then fit more than one branch)",
+    "allOf": "merge the parts of 'allOf' and the keywords beside it into one schema",
+    "anyOf": "move the keywords beside 'anyOf' into each of its branches",
+    "$ref": "replace '$ref' by a copy of its target, merged with the keywords beside it",
+    "patternProperties": "list the names in properties instead of 'patternProperties'",
+    "propertyNames": "take 'propertyNames' out",
+    "contains": "take 'contains' out",
+    "const": "describe objects and arrays by their properties and items instead of 'const'",
+    "enum": "describe objects and arrays by their properties and items instead of 'enum'",
+}
+# What a person can do about a rule that has no automatic fix, if its keyword does not say.
+_STEPS_BY_KIND = {
+    "root_must_be_object": "put this schema in a property of a root object",
+    "external_ref": "copy the target into $defs and point the reference there",
+    "recursive_ref": "replace the loop by a fixed number of levels",
+    "allof_type_conflict": "make the types in 'allOf' agree",
+    "required_must_be_names": "make 'required' a list of names, on the object that has them",
+    "object_min_one_required": "list a property in 'properties' and name it in 'required'",
+}
+# What goes wrong when a part of these becomes looser (first) or stricter (second).
+_SWITCH = "a change here can switch which branch applies"
+_INVERTING = {
+    "not": ("a looser schema there refuses more", "a stricter schema there refuses less"),
+    "if": (_SWITCH, _SWITCH),
+    "oneOf": (
+        "a looser branch can make a value fit two branches, which 'oneOf' refuses",
+        "this can make two branches alike, and 'oneOf' refuses a value that fits both",
+    ),
+    "contains": (
+        "a looser one can make more items count than 'maxContains' allows",
+        "a stricter one can leave too few items that count",
+    ),
+}
 # A union, ``$ref`` or one-member ``allOf`` with only these beside it is the one
 # description of its value.
 _NEUTRAL = {
@@ -53,6 +94,8 @@ _CHECKED = {
     "items", "prefixItems", "minItems", "maxItems", "uniqueItems",
     "properties", "required", "additionalProperties", "minProperties", "maxProperties",
 }  # fmt: skip
+# Where a restriction comes from: the keyword, and the pointer of the schema that has it.
+_Origin = tuple[str, str]
 _TYPES = frozenset({"null", "boolean", "integer", "number", "string", "array", "object"})
 
 
@@ -72,6 +115,11 @@ def _constants(node: dict) -> list:
     listed = node.get("enum")
     values = list(listed) if isinstance(listed, list) else []
     return [*values, node["const"]] if "const" in node else values
+
+
+def _allows_a_container(node: dict, key: str) -> bool:
+    """True if ``const`` or ``enum`` (``key``) names an object or an array."""
+    return any(isinstance(value, dict | list) for value in _constants({key: node[key]}))
 
 
 def _in_range(node: dict, count: int, least: str, most: str) -> bool:
@@ -107,6 +155,10 @@ def _has_integer(node: dict) -> bool:
     )
 
 
+def _next(why: str, step: str) -> str:
+    return f"{why}. Next: {step}, then run repair again"
+
+
 class Safety:
     """What can be shown about one schema document.
 
@@ -116,78 +168,122 @@ class Safety:
     """
 
     def __init__(self, root: object, before: Safety | None = None) -> None:
-        self._root = root
         nodes = list(walk(root))
         self._nodes = {pointer: node for pointer, node, _ctx in nodes}
         anchors = anchors_of(nodes)
-        # A nested ``$id`` changes what the references below it are relative to.
-        rebased = any("$id" in node for pointer, node in self._nodes.items() if pointer != "#")
-        # Where each reference leads, or None if that cannot be told.
-        self._targets: dict[str, str | None] = {}
+        self._targets: dict[str, str] = {}
+        # Set if a reference leads to a place ``walk`` does not read. What stands there
+        # can use any other place, in any way, so then nothing can be shown to be safe.
+        self._unread: str | None = None
         for pointer, node in self._nodes.items():
-            if node.keys() & {"$ref", "$dynamicRef", "$recursiveRef"}:
-                target = local_target(node.get("$ref"), anchors)
-                known = target is not None and (
-                    target in self._nodes or isinstance(resolve_pointer(root, target), bool)
+            for key in ("$ref", "$dynamicRef", "$recursiveRef"):
+                if key not in node:
+                    continue
+                target = local_target(node[key], anchors) if key == "$ref" else None
+                if target in self._nodes:
+                    self._targets[pointer] = target
+                    continue
+                self._unread = _next(
+                    f"repair cannot follow {key!r} to {node[key]!r} at {pointer}, so it cannot "
+                    "tell what a change here affects",
+                    "put its target in $defs as an object and point a '$ref' there",
                 )
-                dynamic = "$dynamicRef" in node or "$recursiveRef" in node
-                self._targets[pointer] = target if known and not dynamic and not rebased else None
+        # A nested ``$id`` changes what the references below it are relative to.
+        for pointer, node in self._nodes.items():
+            for key in ("$id", "id"):
+                if key in node and pointer != "#" and self._targets:
+                    self._unread = _next(
+                        f"{key!r} at {pointer} can change where references lead, so repair "
+                        "cannot tell what a change here affects",
+                        f"take {key!r} out",
+                    )
+        if self._unread:
+            return
 
-        # Where a looser part makes the whole stricter.
         self._inverted = self._reached_from(
-            f"{pointer}/{key}"
-            for pointer, node in self._nodes.items()
-            for key in ("not", "if", "oneOf", "contains")
-            if key in node
+            {
+                f"{pointer}/{key}": (key, pointer)
+                for pointer, node in self._nodes.items()
+                for key in _INVERTING
+                if key in node
+            }
         )
         # Where something else may describe the same value.
-        described, starts = set(), []
+        described: dict[str, _Origin] = {}
+        starts: dict[str, _Origin] = {}
         for pointer, node in self._nodes.items():
-            combining = node.keys() & _COMBINING
-            if any(isinstance(value, dict | list) for value in _constants(node)):
-                combining = {*combining, "const"}
+            combining = [key for key in _STEPS if key in node]
+            for key in ("const", "enum"):
+                if key in combining and not _allows_a_container(node, key):
+                    combining.remove(key)
             if combining:
-                described.add(pointer)
+                described[pointer] = (combining[0], pointer)
                 members = node.get("allOf")
-                alone = combining in ({"$ref"}, {"anyOf"}) or (
-                    combining == {"allOf"} and isinstance(members, list) and len(members) == 1
+                alone = combining in (["$ref"], ["anyOf"]) or (
+                    combining == ["allOf"] and isinstance(members, list) and len(members) == 1
                 )
-                if not alone or node.keys() - _NEUTRAL - combining:
-                    starts.append(pointer)
-        self._shared = described | self._reached_from(starts)
+                others = node.keys() - _NEUTRAL - {*combining}
+                if alone and others and not others & _CHECKED:
+                    starts[pointer] = (min(others), pointer)
+                elif not alone or others:
+                    starts[pointer] = described[pointer]
+        self._shared = {**self._reached_from(starts), **described}
 
         if before is not None:
             self._compared, self._examples = before._compared, before._examples
             return
-        # Items that must differ from each other: closing them can make them equal.
+        # Items that must differ from each other: a change can make them equal.
         self._compared = self._reached_from(
-            f"{pointer}/{key}"
-            for pointer, node in self._nodes.items()
-            for key in ("items", "prefixItems", "additionalItems", "unevaluatedItems")
-            if node.get("uniqueItems") and node.get("minItems", 0) not in (0, 1)
+            {
+                f"{pointer}/{key}": ("uniqueItems", pointer)
+                for pointer, node in self._nodes.items()
+                for key in ("items", "prefixItems", "additionalItems", "unevaluatedItems")
+                if node.get("uniqueItems") and node.get("minItems", 0) not in (0, 1)
+            }
         )
         # A reference that leads straight back to itself has no defined meaning.
         self._examples = {} if recursive_refs(nodes, in_place) else self._find_examples()
 
     def why_not(self, finding: Finding, node: dict) -> str | None:
-        """Why the automatic fix for ``finding`` is not shown to be safe, or ``None``."""
+        """Why ``repair`` leaves ``finding`` to a person, and what to do, or ``None``."""
         strategy, pointer = finding.auto_repair, finding.node_pointer
         if strategy == "manual":
-            return "this rule has no automatic fix"
+            step = _STEPS.get(finding.keyword, "change this yourself")
+            step = _STEPS_BY_KIND.get(finding.kind, step)
+            if pointer == "#" and finding.kind == "forbidden_keyword_in_context":
+                step = "put this union in a property of a root object"
+            return _next("there is no automatic fix for this rule", step)
+        if self._unread:
+            return self._unread
         if pointer in self._inverted:
-            return "it is under not, if, oneOf or contains, where a looser part can reject more"
+            key, at = self._inverted[pointer]
+            harm = _INVERTING[key][strategy != "strip"]
+            return _next(f"this is used by {key!r} at {at}, and {harm}", _STEPS[key])
         if strategy == "strip":
             return None
         if pointer in self._shared:
-            return "another keyword or schema describes the same value"
+            key, at = self._shared[pointer]
+            if key not in _STEPS:
+                why = f"repair does not know {key!r} at {at}, which may say more about this value"
+                return _next(why, f"take {key!r} out")
+            why = f"{key!r} at {at} describes this value too, and a change here can contradict it"
+            return _next(why, _STEPS[key])
         if pointer in self._compared:
-            return "it is under uniqueItems, and items that differ now could become equal"
+            at = self._compared[pointer][1]
+            if "uniqueItems" in self._nodes.get(at, {}):
+                why = f"the items at {at} have to differ, and a change here can make them equal"
+                return _next(why, "take 'uniqueItems' out")
+            return (
+                f"the items at {at} had to differ until this run took that check out, and a "
+                "change here can make them equal. Next: run repair again if equal items are fine"
+            )
         names, properties = required_names(node), node.get("properties", {})
         if names is None or not isinstance(properties, dict):
-            return "properties or required is malformed"
+            why = "'properties' or 'required' is malformed"
+            return _next(why, "make 'properties' an object and 'required' a list of names")
         if strategy == "set_false":
             return self._why_not_close(pointer, node, names, properties)
-        name = finding.json_pointer.removeprefix(f"{pointer}/properties/")
+        name = unescape(finding.json_pointer.rpartition("/")[2])
         return self._why_not_require(pointer, node, name, names, properties)
 
     def _why_not_close(
@@ -195,53 +291,73 @@ class Safety:
     ) -> str | None:
         unlisted = [name for name in names if name not in properties]
         if unlisted:
-            return f"required names {unlisted[0]!r}, which is not in properties"
+            name = unlisted[0]
+            return _next(
+                f"{name!r} is required but not in 'properties', so closing this object would "
+                "rule it out",
+                f"add {name!r} to 'properties' or take it out of 'required'",
+            )
         if "minProperties" in node:
             sure = sum(
                 name in names or self._has_example(pointer, name, schema)
                 for name, schema in properties.items()
             )
-            if type(node["minProperties"]) is not int or node["minProperties"] > sure:
-                return "minProperties may need more than the listed properties"
+            least = node["minProperties"]
+            if type(least) is not int or least > sure:
+                return _next(
+                    f"'minProperties' is {least!r}, and only {sure} of the listed properties "
+                    "can be shown to have a value",
+                    "list more properties or lower 'minProperties'",
+                )
         replaced = f"{pointer}/additionalProperties"
-        if "additionalProperties" in node and any(
-            target is None or uses(replaced, target)
-            for source, target in self._targets.items()
-            if not uses(replaced, source)
-        ):
-            return "a reference leads, or may lead, to the additionalProperties it replaces"
+        if "additionalProperties" in node:
+            for source, target in self._targets.items():
+                if inside(replaced, target) and not inside(replaced, source):
+                    return _next(
+                        f"the '$ref' at {source} leads into the 'additionalProperties' that "
+                        "closing this object removes",
+                        "move the target of that '$ref' into $defs at the root",
+                    )
         return None
 
     def _why_not_require(
         self, pointer: str, node: dict, name: str, names: list[str], properties: dict
     ) -> str | None:
         most = node.get("maxProperties", math.inf)
-        if isinstance(most, bool) or not isinstance(most, int | float):
-            return "maxProperties is malformed"
-        if len({*names, *properties}) > most:
-            return "maxProperties may not leave room for it"
+        need = len({*names, *properties})
+        if isinstance(most, bool) or not isinstance(most, int | float) or need > most:
+            return _next(
+                f"'maxProperties' is {most!r}, and requiring every property needs {need}",
+                "raise 'maxProperties' or take properties out",
+            )
+        if not isinstance(properties[name], dict | bool):
+            return _next(
+                f"{name!r} is {properties[name]!r} in 'properties', which is not a schema",
+                "write it as one, for example {'type': 'string'}",
+            )
         if not self._has_example(pointer, name, properties[name]):
-            return "no value for it could be worked out"
+            return (
+                f"no value for {name!r} could be worked out. Next: if it can have one, let it "
+                f"also be null and run repair again, or add {name!r} to 'required' yourself. "
+                "If it cannot, take it out of 'properties'"
+            )
         return None
 
     def _has_example(self, pointer: str, name: str, schema: object) -> bool:
         return bool(self._types_at(schema, f"{pointer}/properties/{escape(name)}", self._examples))
 
-    def _reached_from(self, starts) -> set[str]:
-        """Pointers of every subschema ``starts`` apply, inside them or through references."""
-        reached: set[str] = set()
-        todo = list(starts)
-        for start in todo:  # grows while it runs
+    def _reached_from(self, starts: dict[str, _Origin]) -> dict[str, _Origin]:
+        """Every subschema ``starts`` apply, inside them or through references."""
+        reached: dict[str, _Origin] = {}
+        todo = list(starts.items())
+        for start, origin in todo:  # grows while it runs
             if start in reached:
                 continue
             for pointer in self._nodes:
                 if pointer not in reached and uses(start, pointer):
-                    reached.add(pointer)
+                    reached[pointer] = origin
                     if pointer in self._targets:
-                        target = self._targets[pointer]
-                        if target is None:
-                            return set(self._nodes)  # it may lead anywhere
-                        todo.append(target)
+                        todo.append((self._targets[pointer], origin))
         return reached
 
     def _find_examples(self) -> dict[str, frozenset[str]]:
@@ -284,9 +400,7 @@ class Safety:
         found: set[str] = set()
         keywords = node.keys() - _NEUTRAL
         if keywords == {"$ref"}:
-            target = self._targets[pointer]
-            if target is not None:
-                found |= self._types_at(resolve_pointer(self._root, target), target, examples)
+            found |= examples.get(self._targets[pointer], frozenset())
         elif keywords in ({"anyOf"}, {"allOf"}):
             (key,) = keywords
             members = node[key] if isinstance(node[key], list) else []

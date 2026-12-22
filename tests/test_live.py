@@ -122,6 +122,7 @@ def test_anthropic_probe_sends_a_strict_tool(monkeypatch):
     assert payload["tools"] == [
         {"name": "schemafit_probe", "strict": True, "input_schema": _GOOD}
     ]
+    assert sent[0].get_header("Anthropic-version") == "2026-10-21"
     # The earlier default, Claude Haiku 3.5, is retired: every request to it fails.
     assert payload["model"] == "claude-haiku-5-5"
 

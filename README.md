@@ -56,8 +56,8 @@ it. See [CHANGELOG.md](https://github.com/OrionArchitekton/schemafit/blob/main/C
 No uv? `pip install schemafit` (Python 3.11+), then run the same line without
 `uvx`. To get a repaired variant, swap `lint ... --provider ...` for
 `repair - --provider anthropic`. It prints the fixed schema, then lists each change
-with what it costs (`LOSSY`) and each place it left for you with the reason
-(`MANUAL`). **`repair` keeps at least one value that fits today; it does not promise
+with what it costs (`LOSSY`) and each place it left for you with the reason and the
+next step (`MANUAL`). **`repair` keeps at least one value that fits today; it does not promise
 that every value that fits today still fits.** For example, OpenAI strict mode wants
 every property in `required`, so a value that leaves one out no longer fits.
 
@@ -135,15 +135,27 @@ schemafit demo
 
 ### When `repair` makes a change
 
-Only when it can show that some value still fits: either a value that fits today still
-fits once its unlisted keys are dropped, or an example of the property can be worked out
-from the schema's own keywords. When it cannot decide, it leaves the place alone and
-lists it as `MANUAL`.
+It makes two kinds of change:
+
+- **It drops a constraint** the provider does not take, such as `minimum`: the keyword
+  is removed. Values that it ruled out now fit, so check that limit in your own code.
+- **It adds what strict modes ask for**, `additionalProperties: false` and names in
+  `required`. Fewer values fit.
+
+It makes a change only when it can show that some value still fits: either a value that
+fits today still fits once its unlisted keys are left out, or an example of the property
+can be worked out from the schema's own keywords. When it cannot decide, it leaves the
+place alone and lists it as `MANUAL`, with what you can do about it.
 
 There is no search and no time limit in that decision, but some things always count as
 undecided, even if a value exists: a `pattern`, two or more items with `uniqueItems`, an
 integer when neither 0 nor a whole number next to a bound fits, several schemas for the
-same value, and a reference it cannot follow.
+same value, and a property with a keyword `repair` does not know, such as `nullable` or
+your own `x-...`.
+
+If any `$ref` leads to a place `repair` does not read, such as `components` or another
+document, it changes nothing in that schema, because what stands there may depend on any
+other part.
 
 ## Use in CI
 

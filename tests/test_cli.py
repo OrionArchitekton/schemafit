@@ -90,7 +90,8 @@ def test_repair_says_why_it_left_something(tmp_path, capsys):
     assert json.loads(captured.out) == {"type": "object", "minProperties": 1}
     assert captured.err.splitlines()[-1] == (
         "  MANUAL openai-additional-properties-false @ #: "
-        "minProperties may need more than the listed properties"
+        "'minProperties' is 1, and only 0 of the listed properties can be shown to have a value. "
+        "Next: list more properties or lower 'minProperties', then run repair again"
     )
 
 

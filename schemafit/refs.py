@@ -8,6 +8,7 @@ ignored rather than guessed at.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
 from urllib.parse import unquote
 
@@ -50,6 +51,11 @@ def uses(outer: str, inner: str) -> bool:
     return inner.startswith(outer + "/") and not _in_defs(inner[len(outer) :])
 
 
+def inside(outer: str, inner: str) -> bool:
+    """True if ``inner`` is ``outer`` or anywhere below it, definitions included."""
+    return inner == outer or inner.startswith(outer + "/")
+
+
 def in_place(outer: str, inner: str) -> bool:
     """True if ``inner`` applies to the very value ``outer`` does, not to a part of it."""
     return inner.startswith(outer) and bool(_SAME_VALUE.fullmatch(inner[len(outer) :]))
@@ -64,8 +70,14 @@ def local_target(ref: object, anchors: dict[str, str]) -> str | None:
 
 
 def anchors_of(nodes: list[tuple[str, dict, frozenset[str]]]) -> dict[str, str]:
-    named = ((node.get("$anchor"), pointer) for pointer, node, _ctx in nodes)
-    return {f"#{name}": pointer for name, pointer in named if isinstance(name, str) and name}
+    """Where each ``$anchor`` is. A name used twice, or one that reads as a path, is out."""
+    named = [
+        (name, pointer)
+        for pointer, node, _ctx in nodes
+        if isinstance(name := node.get("$anchor"), str) and name and name[0] != "/"
+    ]
+    times = Counter(name for name, _pointer in named)
+    return {f"#{name}": pointer for name, pointer in named if times[name] == 1}
 
 
 def follow_root_ref(nodes: list[tuple[str, dict, frozenset[str]]]) -> dict | None:
