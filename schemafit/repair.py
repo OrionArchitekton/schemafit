@@ -22,11 +22,12 @@ _CHECKS_NOTHING = (("minLength", 0), ("minItems", 0))
 def _copy(value: object) -> Any:
     """A deep copy that shares nothing, not even an object used in two places.
 
-    ``copy.deepcopy`` keeps such a link, and a fix in one place would edit the other.
+    ``copy.deepcopy`` keeps such a link, and a fix in one place would edit the other. A
+    tuple becomes a list, because ``json`` writes both as an array.
     """
     if isinstance(value, dict):
         return {key: _copy(item) for key, item in value.items()}
-    return [_copy(item) for item in value] if isinstance(value, list) else value
+    return [_copy(item) for item in value] if isinstance(value, list | tuple) else value
 
 
 def repair(schema: object, provider: str) -> tuple[Any, dict]:

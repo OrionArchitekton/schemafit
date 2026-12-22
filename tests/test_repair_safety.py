@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import enum
 import json
 import random
@@ -553,7 +554,9 @@ def test_a_part_may_name_the_draft_that_a_root_without_one_is_read_in():
         "https://json-schema.org/draft/2020-12/meta/core",
         "https://json-schema.org/draft/2021-01/schema",
         "https://json-schemaXorg/draft/2020-12/schema",
-        "http://json-schema.org/schema#",
+        "http://json-schema.org/schema/",
+        "http://json-schema.org/schema#x",
+        "http://json-schema.org/hyper-schema#",
         "http://json-schema.org/draft-03/schema#",  # has keywords that repair does not read
         "http://json-schema.org/draft-05/schema#",
         "draft/2020-12",
@@ -574,6 +577,40 @@ def test_repair_changes_nothing_under_a_schema_name_it_does_not_know(name, root)
     schema = _open({"v": {"$schema": name, **_PAIR}, "w": _open()})
     schema |= {"$schema": root} if root else {}
     _assert_nothing_changed(schema, f"'$schema' at #/properties/v is {name!r}, which is not")
+
+
+# The old address for the newest draft.
+_NEWEST = [f"{scheme}://json-schema.org/schema{end}" for scheme in ("http", "https")
+           for end in ("", "#")]  # fmt: skip
+
+
+@pytest.mark.parametrize("name", _NEWEST)
+def test_the_address_of_the_newest_draft_is_read_like_no_address(name):
+    """GenSON 1.4.0 writes ``http://json-schema.org/schema#`` into every schema."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "a": INTEGER, "b": {"type": "object", "properties": {"c": STRING}, "required": ["c"]},
+        },
+        "required": ["a"],
+    }  # fmt: skip
+    for provider in PROVIDERS:
+        plain, report = repair(schema, provider)
+        assert repair({"$schema": name, **schema}, provider) == ({"$schema": name, **plain}, report)
+    fixed, report = repair({"$schema": name, **schema}, "openai")
+    assert report["manual_reasons"] == {}
+    assert fixed["required"] == ["a", "b"] and fixed["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("name", _NEWEST)
+def test_the_address_of_the_newest_draft_below_the_root(name):
+    schema = _open({"v": {**_open({"q": STRING}), "$schema": name}})
+    for root in ({}, {"$schema": name}, {"$schema": _NEWEST[1]}, {"$schema": _DRAFT_2020}):
+        fixed, report = repair({**root, **schema}, "openai")
+        assert report["manual_reasons"] == {}
+        assert fixed["properties"]["v"]["required"] == ["q"]
+    says = "names draft 2020-12, and the root is read as draft-07"
+    _assert_nothing_changed({**schema, "$schema": _DRAFT_7}, says)
 
 
 def test_a_property_called_schema_names_no_draft():
@@ -679,6 +716,41 @@ def test_a_tuple_is_an_array_that_describes_its_items(keyword):
         fixed, report = repair(schema, provider)
         assert _valid(json.loads(json.dumps(fixed)), value)
         assert report["manual_required"]
+
+
+def _with_tuples(value: object) -> object:
+    """A copy with a tuple for every list. ``json`` writes both as an array."""
+    if isinstance(value, dict):
+        return {key: _with_tuples(item) for key, item in value.items()}
+    return tuple(map(_with_tuples, value)) if isinstance(value, list) else value
+
+
+# Each one goes wrong, or is left for no reason, if repair does not look into the tuple.
+TUPLES = {
+    "a tuple in allOf": {"allOf": [NOT_A], "$defs": {"A": {"minimum": 5}}},
+    "a tuple in enum": _closed({"v": {**STRING, "enum": ["a", "b"]}}),
+    "a tuple in required": _open({"a": STRING, "b": STRING}, ("a",)),
+    "a tuple in prefixItems": _closed({"v": {**_PAIR, "prefixItems": [_open({"a": STRING})]}}),
+}
+
+
+@pytest.mark.parametrize("name", [*TUPLES, *CASES])
+def test_a_tuple_in_a_schema_is_an_array(name):
+    schema = TUPLES.get(name) or CASES[name][0]
+    tupled = _with_tuples(schema)
+    before = copy.deepcopy(tupled)
+    for provider in PROVIDERS:
+        assert repair(tupled, provider) == repair(schema, provider), provider
+        assert tupled == before  # a tuple and a list are never equal
+
+
+def test_repair_changes_a_copy_also_inside_a_tuple():
+    inner = _open({"a": STRING})
+    schema = _closed({"v": {"anyOf": (inner, {"type": "null"})}}, ("v",))
+    before = copy.deepcopy(schema)
+    fixed = repair(schema, "openai")[0]
+    assert fixed["properties"]["v"]["anyOf"][0] == _closed({"a": STRING}, ("a",))
+    assert schema == before and schema["properties"]["v"]["anyOf"][0] is inner
 
 
 # Properties that can have a value, but not one that repair can work out.

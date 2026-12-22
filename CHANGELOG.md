@@ -78,9 +78,12 @@ schema.
 - **`repair` changes nothing in a schema that is not all in one draft it knows.** It knows
   draft-04, draft-06, draft-07, 2019-09 and 2020-12, by their exact addresses. If a part
   has a `$schema` that names another draft than the root, or if any `$schema` is something
-  else, such as a dialect of your own, draft-03 or `http://json-schema.org/schema#`, all
-  of it is left for you, and the `MANUAL` line says what to do. `repair` used to read such
-  schemas as draft 2020-12 and could require a property that cannot have a value.
+  else, such as a dialect of your own or draft-03, all of it is left for you, and the
+  `MANUAL` line says what to do. The old address `http://json-schema.org/schema#` counts as
+  2020-12. `repair` used to read all such schemas as draft 2020-12 and could require a
+  property that cannot have a value.
+- **`repair` looks inside tuples.** A schema built in Python can hold a tuple where JSON has
+  an array. `repair` skipped what was in it, and now returns a list there.
 - **`repair` reports `true` or `false` as the whole schema** as a place left for you, for
   OpenAI and Cohere. `lint` had an error there, and `repair` said `manual_required=0`.
 - **Schemas with thousands of definitions no longer run out of memory.** The search for
