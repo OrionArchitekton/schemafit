@@ -7,7 +7,11 @@ well-grounded tool.
 
 - **Every rule must cite a real source, and the source sets the severity.**
   - The provider's docs or code say it is rejected: `error`.
+  - The docs name it as unsupported, or state a requirement, but not what happens
+    if you break it: `error`, and the `reason` or the pack's `doc` says so.
   - The provider accepts the keyword but ignores it: `warning`.
+  - The rule extends a documented one to something the docs do not name:
+    `warning`, unless the docs name the whole class.
   - The source is weaker, such as a bug report, an example or an SDK's behavior:
     `warning`, and the `reason` says so. No speculative rules.
 - **Never auto-repair a keyword the provider accepts.** A `warning` must use
@@ -52,7 +56,7 @@ schemafit demo
 | `object_requires` | `keyword`, `value` | an object does not set the keyword to that value |
 | `object_all_properties_required` | none | a property is missing from `required` |
 | `object_min_one_required` | none | an object has no `required` field |
-| `root_must_be_object` | optional `allow_root_ref` | the root is not `type: object` |
+| `root_must_be_object` | optional `allow_root_ref` | the root is not `type: object`; with `allow_root_ref`, a root `$ref` is judged by the schema it leads to |
 | `forbidden_additional_properties_schema` | none | `additionalProperties` is a schema |
 
 ## Adding a new rule *kind*

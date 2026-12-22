@@ -182,7 +182,10 @@ def _build_request(provider: str, schema: object) -> tuple[str, dict, dict]:
         )
         payload = {
             "contents": [{"role": "user", "parts": [{"text": "schemafit live-verify probe"}]}],
-            "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema},
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseJsonSchema": schema,
+            },
         }
         headers = {"Content-Type": "application/json", "x-goog-api-key": key}
     else:  # defensive: PROVIDERS gained an entry without a real client

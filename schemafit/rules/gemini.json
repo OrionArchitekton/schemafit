@@ -16,7 +16,7 @@
       "kind": "recursive_ref",
       "severity": "warning",
       "auto_repair": "manual",
-      "reason": "Gemini supports recursive schemas. Its docs advise making the recursive reference optional or nullable so output can end.",
+      "reason": "Gemini unrolls a recursive '$ref' only to a limited depth. On generateContent the API reference allows one only in a non-required property, and says nullable is not enough. The Gemini guide says to make it optional or nullable.",
       "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
     },
     {

@@ -42,8 +42,9 @@ def repair(schema: object, provider: str) -> tuple[Any, dict]:
                 report["auto_fixed"].append(tag)
                 report["lossy"].append(tag)
         elif strategy == "set_false":
-            # Overwriting a subschema (open-map) with False discards a constraint.
-            if isinstance(node.get(finding.keyword), dict):
+            # Closing an object that was open on purpose, or a map that lists no
+            # keys, changes what it accepts.
+            if node.get(finding.keyword, not node.get("properties")) is not False:
                 report["lossy"].append(tag)
             node[finding.keyword] = False
             report["auto_fixed"].append(tag)

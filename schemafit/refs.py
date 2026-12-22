@@ -1,8 +1,8 @@
 """Reason about ``$ref`` targets: external references and reference loops.
 
-Works on the pointers ``walk`` yields and never fetches anything. Only JSON
-Pointer references (``#`` and ``#/...``) are followed; an ``$anchor`` reference
-or one that points nowhere is ignored rather than guessed at.
+Works on the pointers ``walk`` yields and never fetches anything. References to
+``#``, ``#/...`` and a named ``$anchor`` are followed; one that points nowhere is
+ignored rather than guessed at.
 """
 
 from __future__ import annotations
@@ -45,6 +45,32 @@ def _uses(outer: str, inner: str) -> bool:
     return inner.startswith(outer + "/") and not _in_defs(inner[len(outer) :])
 
 
+def _local_target(ref: object, anchors: dict[str, str]) -> str | None:
+    """The JSON Pointer a local ``$ref`` leads to, or ``None`` if it is not one."""
+    if not isinstance(ref, str):
+        return None
+    ref = anchors.get(ref, ref)
+    return unquote(ref) if ref == "#" or ref.startswith("#/") else None
+
+
+def _anchors(nodes: list[tuple[str, dict, frozenset[str]]]) -> dict[str, str]:
+    return {f"#{node['$anchor']}": ptr for ptr, node, _ctx in nodes if "$anchor" in node}
+
+
+def follow_root_ref(nodes: list[tuple[str, dict, frozenset[str]]]) -> dict | None:
+    """The schema a root ``$ref`` ends at, or ``None`` if that cannot be told."""
+    by_pointer = {ptr: node for ptr, node, _ctx in nodes}
+    anchors = _anchors(nodes)
+    node, seen = by_pointer.get("#"), set()
+    while node is not None and "$ref" in node:
+        target = _local_target(node["$ref"], anchors)
+        if target is None or target in seen:
+            return None
+        seen.add(target)
+        node = by_pointer.get(target)
+    return node
+
+
 def recursive_refs(
     nodes: list[tuple[str, dict, frozenset[str]]],
 ) -> list[tuple[str, bool]]:
@@ -52,11 +78,12 @@ def recursive_refs(
 
     A reference that merely leads *to* a recursive schema is not reported.
     """
+    anchors = _anchors(nodes)
     refs: list[tuple[str, str]] = []
     for pointer, node, _ctx in nodes:
-        ref = node.get("$ref")
-        if isinstance(ref, str) and (ref == "#" or ref.startswith("#/")):
-            refs.append((pointer, unquote(ref)))
+        target = _local_target(node.get("$ref"), anchors)
+        if target is not None:
+            refs.append((pointer, target))
 
     targets = {target for _pointer, target in refs}
     leads_to = {t: {nxt for pointer, nxt in refs if _uses(t, pointer)} for t in targets}

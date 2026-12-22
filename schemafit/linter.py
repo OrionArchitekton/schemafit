@@ -6,7 +6,7 @@ import json
 from importlib.resources import files
 
 from .model import Finding
-from .refs import is_external_ref, recursive_refs
+from .refs import follow_root_ref, is_external_ref, recursive_refs
 from .regex_features import regex_features
 from .walk import walk
 
@@ -178,6 +178,8 @@ def apply_rule(
                 out.append(mk(ptr, _join(ptr, "additionalProperties"), "additionalProperties"))
 
     elif kind == "root_must_be_object":
+        if not nodes:  # ``true`` / ``false`` as the whole schema
+            out.append(mk("#", "#", "type"))
         for ptr, node, _ctx in nodes:
             # Cohere requires the top-level schema to declare a literal
             # ``"type": "object"``. An implicit object (only ``properties``,
@@ -186,6 +188,9 @@ def apply_rule(
             # ``type`` keyword directly rather than via ``_is_object_schema()``,
             # which intentionally accepts those broader shapes elsewhere.
             if ptr == "#" and rule.get("allow_root_ref") and "$ref" in node:
+                target = follow_root_ref(nodes)
+                if target is not None and target.get("type") != "object":
+                    out.append(mk(ptr, _join(ptr, "$ref"), "$ref"))
                 continue
             if ptr == "#" and node.get("type") != "object":
                 json_ptr = _join(ptr, "type") if "type" in node else ptr

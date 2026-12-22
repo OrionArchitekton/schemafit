@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from schemafit import lint, repair
+from schemafit import lint, live, repair
 from schemafit.linter import PROVIDERS, load_rule_pack
 
 
@@ -132,6 +132,8 @@ def test_anthropic_requires_additional_properties_false_on_every_object(extra):
     fixed, _report = repair(schema, "anthropic")
     assert fixed["properties"]["o"]["additionalProperties"] is False
     assert lint(fixed, "anthropic") == []
+    # The docs state the requirement, not what the API does when the key is left out.
+    assert "do not say what happens when it is left out" in findings[0].reason
 
 
 @pytest.mark.parametrize(
@@ -204,6 +206,25 @@ def test_anthropic_rejects_any_of_beside_type_or_properties():
 
 
 @pytest.mark.parametrize(
+    ("keyword", "value"),
+    [
+        ("required", ["a"]),
+        ("additionalProperties", False),
+        ("items", {"type": "string"}),
+        ("enum", ["a"]),
+        ("const", "a"),
+    ],
+)
+def test_anthropic_any_of_beside_other_keywords_is_inferred_so_only_warns(keyword, value):
+    # The docs name `type` and `properties` as examples. The rest is our reading of them.
+    findings = lint(_obj(x={"anyOf": _UNION, keyword: value}), "anthropic")
+    assert [(f.rule_id, f.severity) for f in findings] == [
+        ("anthropic-anyof-other-siblings", "warning")
+    ]
+    assert "Inferred" in findings[0].reason
+
+
+@pytest.mark.parametrize(
     "node",
     [{"enum": ["a", 1, 1.5, True, None]}, {"const": "a"}, {"const": None}],
 )
@@ -269,6 +290,14 @@ def test_anthropic_root_self_reference_only_warns():
     # Accepted, but Claude 5.5 and earlier can return an empty or invalid value for it.
     schema = _obj(child={"anyOf": [{"$ref": "#"}, {"type": "null"}]})
     assert _sev(schema, "anthropic") == {"anthropic-root-recursion": "warning"}
+
+
+def test_anthropic_other_loops_outside_defs_are_called_undocumented():
+    # The docs accept only a reference to the whole schema ("#") outside $defs.
+    schema = _obj(a=_obj(child={"$ref": "#/properties/a"}))
+    findings = lint(schema, "anthropic")
+    assert [(f.rule_id, f.severity) for f in findings] == [("anthropic-root-recursion", "warning")]
+    assert "not documented" in findings[0].reason
 
 
 def test_a_property_named_definitions_is_not_a_definitions_block():
@@ -354,10 +383,25 @@ def test_openai_root_must_not_be_any_of():
     assert _sev(_obj(a={"anyOf": _UNION}), "openai") == {}
 
 
-def test_openai_root_ref_is_not_judged():
-    # OpenAI's own schema checker leaves a root $ref alone, and the guide shows none.
+@pytest.mark.parametrize(
+    "target", [{"type": "string"}, {"anyOf": _UNION}, {"$ref": "#/$defs/B"}]
+)
+def test_openai_root_ref_must_lead_to_an_object(target):
+    schema = {"$ref": "#/$defs/A", "$defs": {"A": target, "B": {"type": "string"}}}
+    assert _sev(schema, "openai") == {"openai-root-must-be-object": "error"}
+
+
+@pytest.mark.parametrize("provider", ["openai", "cohere"])
+def test_a_boolean_root_is_not_an_object(provider):
+    assert _sev(True, provider) == {f"{provider}-root-must-be-object": "error"}
+
+
+def test_openai_root_ref_to_an_object_or_to_nowhere_is_not_flagged():
+    # The guide does not say whether a root $ref is allowed, so only its target is judged.
     schema = {"$ref": "#/$defs/A", "$defs": {"A": _obj(s={"type": "string"})}}
     assert _sev(schema, "openai") == {}
+    for ref in ("#/$defs/Missing", "#", "https://example.com/s.json"):
+        assert _sev({"$ref": ref}, "openai") == {}
 
 
 @pytest.mark.parametrize(
@@ -405,6 +449,28 @@ def test_gemini_accepts_any_of_open_maps_and_plain_refs():
         "$defs": {"A": {"type": "string"}},
     }
     assert _sev(schema, "gemini") == {}
+
+
+def test_gemini_recursion_warning_gives_the_stricter_generate_content_rule():
+    schema = {"$ref": "#/$defs/N", "$defs": {"N": _obj(next={"$ref": "#/$defs/N"})}}
+    assert "non-required" in lint(schema, "gemini")[0].reason
+
+
+def test_gemini_live_probe_sends_json_schema_not_the_old_schema_object(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    schema = {**_obj(x={"$ref": "#/$defs/A"}), "$defs": {"A": _obj()}}
+    config = live._build_request("gemini", schema)[1]["generationConfig"]
+    assert config["responseJsonSchema"] == schema
+    assert "responseSchema" not in config
+
+
+@pytest.mark.parametrize("provider", ["gemini", "anthropic"])
+def test_recursion_through_an_anchor_is_found(provider):
+    node = {**_obj(next={"$ref": "#Node"}), "$anchor": "Node"}
+    schema = {**_obj(head={"$ref": "#Node"}), "$defs": {"N": node}}
+    assert [f.json_pointer for f in lint(schema, provider)] == ["#/$defs/N/properties/next/$ref"]
+    plain = {**_obj(head={"$ref": "#Leaf"}), "$defs": {"L": {**_obj(), "$anchor": "Leaf"}}}
+    assert _sev(plain, provider) == {}
 
 
 def test_gemini_recursion_only_warns():
@@ -512,3 +578,18 @@ def test_rule_ids_are_unique_and_named_for_their_provider(provider):
     ids = [rule["id"] for rule in load_rule_pack(provider)["rules"]]
     assert len(ids) == len(set(ids))
     assert all(i.startswith(f"{provider}-") for i in ids)
+
+
+@pytest.mark.parametrize(
+    ("extra", "lossy"),
+    [
+        ({"properties": {"a": {"type": "string"}}}, False),
+        ({"properties": {"a": {"type": "string"}}, "additionalProperties": True}, True),
+        ({"additionalProperties": {"type": "string"}}, True),
+        ({}, True),  # a map with no listed keys could hold anything; now only {}
+    ],
+)
+def test_repair_reports_closing_an_open_object_as_lossy(extra, lossy):
+    fixed, report = repair(_obj(o={"type": "object", **extra}), "anthropic")
+    assert fixed["properties"]["o"]["additionalProperties"] is False
+    assert bool(report["lossy"]) is lossy

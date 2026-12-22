@@ -44,8 +44,13 @@ schemafit lint <schema.json> --provider openai,anthropic,gemini,mistral,cohere -
 
 - **This is a strict-mode number.** Many of the 50 are ordinary tool schemas that
   were never meant for strict mode. The number does not say they are broken.
-- **OpenAI and Anthropic are the firm cases.** Both document that every object
-  must set `additionalProperties: false`.
+- **OpenAI is the firm case.** Its docs say every object must set
+  `additionalProperties: false`, and that a strict request with an unsupported
+  schema returns an error.
+- **Anthropic's 45 rests on one reading.** Its docs say the keyword "must be set to
+  `false` for objects" but not what happens when it is left out. The 45 of 50
+  headline does not depend on that: 44 come from OpenAI, and the 45th from
+  recursion through `$defs`, which Anthropic lists as returning a 400.
 - **Mistral and Gemini report warnings, not errors.** Mistral's docs show the
   strict shape in one example without requiring it. Gemini's docs describe the
   flagged keywords as ignored, not rejected.

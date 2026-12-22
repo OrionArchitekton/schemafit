@@ -26,6 +26,10 @@ fails anything unless you use `--strict`.
   not from a stated requirement.
 - **Gemini: `$ref` warns only when it is recursive**, and the `oneOf` text now
   says what the API does with it.
+- **Gemini: the opt-in live probe sends `responseJsonSchema`**, the field these
+  rules describe, instead of the older `responseSchema`.
+- `repair` reports a change as lossy when it closes an object that was open on
+  purpose (`additionalProperties: true`) or one that lists no properties.
 - `doc_url` on every error points at the provider's own docs or code, not at a
   third-party issue.
 
@@ -33,8 +37,10 @@ fails anything unless you use `--strict`.
 - **Anthropic errors:** `additionalProperties: false` missing on an object;
   `oneOf`; `not`; `multipleOf`; `anyOf` beside `type` or `properties`; nested or
   conflicting `allOf`; objects or arrays in `enum` and `const`; external `$ref`;
-  recursion through `$defs`. Warnings: a self-reference to the root, `nullable`.
-- **OpenAI errors:** root that is not an object; `anyOf` at the root; `oneOf`
+  recursion through `$defs`. Warnings: loops outside `$defs`, `anyOf` beside
+  other structural keywords, `nullable`.
+- **OpenAI errors:** root that is not an object, also when a root `$ref` leads to
+  something else; `anyOf` at the root; `oneOf`
   outside array items; `allOf`, `not`, `if`, `then`, `else`, `dependentRequired`,
   `dependentSchemas`; undocumented `format` values such as `uri`;
   `uniqueItems: true`.

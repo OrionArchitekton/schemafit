@@ -32,9 +32,9 @@ echo '{"type":"object","additionalProperties":false,"properties":{"sku":{"type":
   | uvx schemafit lint - --provider openai,anthropic,gemini,mistral,cohere
 ```
 
-Output with the rules on this branch (exit code 1, so a CI job fails here).
-Version 0.5.1 also reports `pattern` as an Anthropic error, which is wrong:
-Anthropic supports it. See [CHANGELOG.md](https://github.com/OrionArchitekton/schemafit/blob/main/CHANGELOG.md).
+Output (exit code 1, so a CI job fails here). These rules are not in the 0.5.1
+release on PyPI. Version 0.5.1 also reports `pattern` as an Anthropic error,
+which is wrong: Anthropic supports it. See [CHANGELOG.md](https://github.com/OrionArchitekton/schemafit/blob/main/CHANGELOG.md).
 
 ```
 [openai] PASS: 0 error(s), 0 warning(s)
@@ -195,13 +195,15 @@ provider and **failing closed** on a rejection. It is **opt-in and key-gated**:
 | Provider | Checks (grounded in) |
 |---|---|
 | `openai` | Strict mode (`strict: true`). Errors: `additionalProperties: false` and every property in `required`; root must be an object and not `anyOf`; no `oneOf`, `allOf`, `not`, `if`/`then`/`else`, `dependentRequired`, `dependentSchemas`; no `format` outside the documented nine; no `uniqueItems: true`. Warning: `default` (the guide does not say, and reports conflict). ([docs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas)) |
-| `anthropic` | JSON outputs and strict tool use, which share one set of limits; tools without `strict: true` do not follow them. Errors: `additionalProperties: false` required on every object; no `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf`; no `maxItems`/`uniqueItems`, and `minItems` only as 0 or 1; no `oneOf` or `not`; no `anyOf` beside `type` or `properties`; no conflicting or nested `allOf`; only scalars in `enum` and `const`; no external `$ref`; no recursion through `$defs`; `format` only from the documented ten; `pattern` without backreferences, lookarounds or `\b`. Warnings: `minLength`/`maxLength` (accepted, not enforced), a root `$ref: "#"`, `nullable`, and `minProperties`/`maxProperties` (not in the docs). ([docs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules)) |
+| `anthropic` | JSON outputs and strict tool use, which share one set of limits; tools without `strict: true` do not follow them. Errors: `additionalProperties: false` required on every object; no `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf`; no `maxItems`/`uniqueItems`, and `minItems` only as 0 or 1; no `oneOf` or `not`; no `anyOf` beside `type` or `properties`; no conflicting or nested `allOf`; only scalars in `enum` and `const`; no external `$ref`; no recursion through `$defs`; `format` only from the documented ten; `pattern` without backreferences, lookarounds or `\b`. Warnings: `minLength`/`maxLength` (accepted, not enforced), `anyOf` beside other structural keywords (inferred), loops outside `$defs`, `nullable`, and `minProperties`/`maxProperties` (not in the docs). ([docs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules)) |
 | `gemini` | JSON Schema mode. **Warnings only**, because the docs describe these as ignored, not rejected: `minLength`, `maxLength`, `minProperties`, `maxProperties`, `uniqueItems`, `contains`, `minContains`, `maxContains`, `allOf`; `anyOf` or `oneOf` beside `type`; `oneOf` (treated like `anyOf`); recursive `$ref` (supported, with advice). Use `--strict` to gate on them. ([docs](https://aistudio.google.com/docs/structured-output#json-schema-support)) |
 | `mistral` | **Warnings only.** Mistral's docs give one strict example and no list of required or rejected keywords. The two rules (`additionalProperties: false`, every property in `required`) copy that example. ([docs](https://docs.mistral.ai/inference/conversations/structured-output/custom)) |
 | `cohere` | Structured Outputs for JSON and for tools with `strict_tools=True`. Errors: root must be `type: object`; every object needs at least one `required` field; no `allOf`/`oneOf`/`not`, `minimum`/`maximum`, `minItems`/`maxItems`, `minLength`/`maxLength`, `uniqueItems`. Warnings: `^`, `$` and lookarounds inside `pattern`; `format` outside `date-time`, `uuid`, `date`, `time`. The docs call the keywords unsupported but do not say whether the request fails or the keyword is ignored. ([docs](https://docs.cohere.com/docs/structured-outputs)) |
 
 Not checked: size and complexity limits (property counts, nesting depth, enum
-size, strict tools per request), and the extra limits on OpenAI fine-tuned models.
+size, strict tools per request), the extra limits on OpenAI fine-tuned models, and
+unknown keywords. Anthropic models later than Claude 5.5 reject most keywords that
+are not part of JSON Schema; only `nullable` is checked.
 
 ## Exit codes
 
