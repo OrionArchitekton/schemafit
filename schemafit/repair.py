@@ -11,7 +11,8 @@ import copy
 from typing import Any
 
 from .linter import lint
-from .walk import resolve_pointer
+from .refs import reached_from, sharing_a_value
+from .walk import resolve_pointer, walk
 
 
 def repair(schema: object, provider: str) -> tuple[Any, dict]:
@@ -22,6 +23,13 @@ def repair(schema: object, provider: str) -> tuple[Any, dict]:
     """
     fixed = copy.deepcopy(schema)
     report: dict[str, list[str]] = {"auto_fixed": [], "lossy": [], "manual_required": []}
+
+    nodes = list(walk(fixed))
+    shared = sharing_a_value(nodes)
+    # Loosening a schema under ``not`` or ``if`` tightens the whole, and vice versa.
+    inverted = reached_from(
+        nodes, [f"{ptr}/{key}" for ptr, node, _ctx in nodes for key in ("not", "if") if key in node]
+    )
 
     # Re-lint the working copy; apply fixes by each rule's declared strategy.
     for finding in lint(fixed, provider):
@@ -35,6 +43,10 @@ def repair(schema: object, provider: str) -> tuple[Any, dict]:
         tag = f"{finding.rule_id} @ {finding.json_pointer}"
 
         strategy = finding.auto_repair
+        if finding.node_pointer in inverted:
+            strategy = "manual"
+        elif strategy == "set_false" and finding.node_pointer in shared:
+            strategy = "manual"  # closing it could contradict the schema beside it
         if strategy == "strip":
             # Dropping a validation constraint is provider-valid but lossy.
             if finding.keyword in node:
@@ -42,16 +54,15 @@ def repair(schema: object, provider: str) -> tuple[Any, dict]:
                 report["auto_fixed"].append(tag)
                 report["lossy"].append(tag)
         elif strategy == "set_false":
-            # Closing an object that was open on purpose, or a map that lists no
-            # keys, changes what it accepts.
-            if node.get(finding.keyword, not node.get("properties")) is not False:
-                report["lossy"].append(tag)
+            # Closing an object always changes what it accepts.
             node[finding.keyword] = False
             report["auto_fixed"].append(tag)
+            report["lossy"].append(tag)
         elif strategy == "fill_required":
             props = node.get("properties")
             if isinstance(props, dict):
-                node["required"] = sorted(set(node.get("required", []) or []) | set(props))
+                required = node.get("required", [])
+                node["required"] = required + [name for name in props if name not in required]
                 report["auto_fixed"].append(tag)
                 report["lossy"].append(tag)  # optional fields made required
             else:

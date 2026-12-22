@@ -48,6 +48,13 @@ def _same_json_value(a: object, b: object) -> bool:
     return isinstance(a, bool) == isinstance(b, bool) and a == b
 
 
+def _required_names(node: dict) -> list[str] | None:
+    """The names in ``required``, or ``None`` if the keyword is malformed."""
+    names = node.get("required", [])
+    ok = isinstance(names, list) and all(isinstance(name, str) for name in names)
+    return names if ok else None
+
+
 def _type_set(node: object) -> set[str]:
     """The declared types of a subschema, or an empty set if it declares none."""
     t = node.get("type") if isinstance(node, dict) else None
@@ -162,11 +169,16 @@ def apply_rule(
                 json_ptr = _join(ptr, kw) if kw in node else ptr
                 out.append(mk(ptr, json_ptr, kw))
 
+    elif kind == "required_must_be_names":
+        for ptr, node, _ctx in nodes:
+            if _required_names(node) is None:
+                out.append(mk(ptr, _join(ptr, "required"), "required"))
+
     elif kind == "object_all_properties_required":
         for ptr, node, _ctx in nodes:
             props = node.get("properties")
-            if _is_object_schema(node) and isinstance(props, dict):
-                required = set(node.get("required", []) or [])
+            required = _required_names(node)
+            if _is_object_schema(node) and isinstance(props, dict) and required is not None:
                 for name in props:
                     if name not in required:
                         # Point at the property that should be required (resolves).
@@ -187,7 +199,8 @@ def apply_rule(
             # by Cohere at runtime, so it must fail the lint too. Check the raw
             # ``type`` keyword directly rather than via ``_is_object_schema()``,
             # which intentionally accepts those broader shapes elsewhere.
-            if ptr == "#" and rule.get("allow_root_ref") and "$ref" in node:
+            by_ref = rule.get("allow_root_ref") and "$ref" in node and "type" not in node
+            if ptr == "#" and by_ref:
                 target = follow_root_ref(nodes)
                 if target is not None and target.get("type") != "object":
                     out.append(mk(ptr, _join(ptr, "$ref"), "$ref"))
@@ -198,11 +211,9 @@ def apply_rule(
 
     elif kind == "object_min_one_required":
         for ptr, node, _ctx in nodes:
-            if _is_object_schema(node):
-                req = node.get("required")
-                if not isinstance(req, list) or len(req) == 0:
-                    json_ptr = _join(ptr, "required") if "required" in node else ptr
-                    out.append(mk(ptr, json_ptr, "required"))
+            if _is_object_schema(node) and _required_names(node) == []:
+                json_ptr = _join(ptr, "required") if "required" in node else ptr
+                out.append(mk(ptr, json_ptr, "required"))
 
     else:  # defensive: unknown rule kind in a pack
         raise ValueError(f"unknown rule kind: {kind!r} (rule {rule.get('id')!r})")

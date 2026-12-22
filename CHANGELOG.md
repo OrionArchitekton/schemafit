@@ -8,8 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 Every rule was checked against the provider's own documentation. Several were
 wrong. **Expect different results:** Anthropic now fails any schema with an
-object that does not set `additionalProperties: false`, and Mistral no longer
-fails anything unless you use `--strict`.
+object that does not set `additionalProperties: false`. Without `--strict`, Mistral
+now fails only a malformed `required`.
 
 ### Fixed
 - **Anthropic: supported keywords are no longer errors, and `repair` no longer
@@ -28,10 +28,18 @@ fails anything unless you use `--strict`.
   says what the API does with it.
 - **Gemini: the opt-in live probe sends `responseJsonSchema`**, the field these
   rules describe, instead of the older `responseSchema`.
-- `repair` reports a change as lossy when it closes an object that was open on
-  purpose (`additionalProperties: true`) or one that lists no properties.
-- `doc_url` on every error points at the provider's own docs or code, not at a
-  third-party issue.
+- **`repair` keeps your key order.** It used to sort every key, and models write
+  properties in schema order. Names added to `required` follow property order.
+- **`repair` leaves objects that share a value for you.** Closing an object that
+  another schema also describes (`allOf`, `$ref` or `anyOf` beside `properties`,
+  `if`, `not` and similar) could leave a schema nothing can satisfy. It also edits
+  nothing under `not` or `if`. Every object it does close now counts as lossy.
+- **A `required` that is not a list of strings is an error for every provider.**
+  It used to crash the OpenAI and Mistral checks or pass unnoticed, for example
+  `"required": true` on a property.
+- `doc_url` on every provider error points at the provider's own docs or code, not
+  at a third-party issue. The `required` check above cites the JSON Schema
+  reference.
 
 ### Added
 - **Anthropic errors:** `additionalProperties: false` missing on an object;

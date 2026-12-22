@@ -17,8 +17,8 @@ so CI fails the PR instead of prod.
 
 > Every rule links its source (see
 > [`schemafit/rules/`](https://github.com/OrionArchitekton/schemafit/tree/main/schemafit/rules)). An **error** cites the
-> provider's own docs or code. A rule with a weaker source is a **warning** and
-> says so. It is **not** a runtime client: it makes no model calls, needs no API
+> provider's own docs or code (a malformed `required` cites the JSON Schema
+> reference). A rule with a weaker source is a **warning** and says so. It is **not** a runtime client: it makes no model calls, needs no API
 > key, and has **zero runtime dependencies**.
 
 ## Try it in 10 seconds (no setup, no API key)
@@ -55,8 +55,8 @@ which is wrong: Anthropic supports it. See [CHANGELOG.md](https://github.com/Ori
 
 No uv? `pip install schemafit` (Python 3.11+), then run the same line without
 `uvx`. To get a provider-valid variant, swap `lint ... --provider ...` for
-`repair - --provider anthropic`; it prints the fixed schema and counts which
-fixes drop a constraint (`lossy=`).
+`repair - --provider anthropic`; it prints the fixed schema, counts the fixes that
+change what it accepts (`lossy=`), and lists what it left for you (`MANUAL`).
 
 ## Benchmark: 45 of 50 public schemas fail a strict check
 
@@ -199,6 +199,9 @@ provider and **failing closed** on a rejection. It is **opt-in and key-gated**:
 | `gemini` | JSON Schema mode. **Warnings only**, because the docs describe these as ignored, not rejected: `minLength`, `maxLength`, `minProperties`, `maxProperties`, `uniqueItems`, `contains`, `minContains`, `maxContains`, `allOf`; `anyOf` or `oneOf` beside `type`; `oneOf` (treated like `anyOf`); recursive `$ref` (supported, with advice). Use `--strict` to gate on them. ([docs](https://aistudio.google.com/docs/structured-output#json-schema-support)) |
 | `mistral` | **Warnings only.** Mistral's docs give one strict example and no list of required or rejected keywords. The two rules (`additionalProperties: false`, every property in `required`) copy that example. ([docs](https://docs.mistral.ai/inference/conversations/structured-output/custom)) |
 | `cohere` | Structured Outputs for JSON and for tools with `strict_tools=True`. Errors: root must be `type: object`; every object needs at least one `required` field; no `allOf`/`oneOf`/`not`, `minimum`/`maximum`, `minItems`/`maxItems`, `minLength`/`maxLength`, `uniqueItems`. Warnings: `^`, `$` and lookarounds inside `pattern`; `format` outside `date-time`, `uuid`, `date`, `time`. The docs call the keywords unsupported but do not say whether the request fails or the keyword is ignored. ([docs](https://docs.cohere.com/docs/structured-outputs)) |
+
+One check is the same for all five, and always an error: `required` must be a list
+of property names ([reference](https://json-schema.org/understanding-json-schema/reference/object#required)).
 
 Not checked: size and complexity limits (property counts, nesting depth, enum
 size, strict tools per request), the extra limits on OpenAI fine-tuned models, and

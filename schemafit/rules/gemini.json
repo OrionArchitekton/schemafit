@@ -1,6 +1,6 @@
 {
   "provider": "gemini",
-  "doc": "Gemini structured output with a JSON Schema (response_format schema, or responseJsonSchema on generateContent). Gemini's docs describe these keywords as ignored or loosely enforced, not rejected, so every rule here is a warning; use --strict to fail CI on them. The older OpenAPI-style Schema object (responseSchema) supports fewer keywords and is not covered. Not checked: limits on schema size and nesting, which the docs mention without numbers.",
+  "doc": "Gemini structured output with a JSON Schema (response_format schema, or responseJsonSchema on generateContent). Gemini's docs describe these keywords as ignored or loosely enforced, not rejected, so every rule about them is a warning; use --strict to fail CI on them. The older OpenAPI-style Schema object (responseSchema) supports fewer keywords and is not covered. Not checked: limits on schema size and nesting, which the docs mention without numbers.",
   "rules": [
     {
       "id": "gemini-oneof-unsupported",
@@ -123,6 +123,14 @@
       "auto_repair": "manual",
       "reason": "Gemini accepts 'maxContains' but ignores it. Check it in your own code.",
       "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-malformed-required",
+      "kind": "required_must_be_names",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "Not valid JSON Schema: 'required' must be a list of property names. It belongs on the object that has the properties, not on a property.",
+      "doc_url": "https://json-schema.org/understanding-json-schema/reference/object#required"
     }
   ]
 }

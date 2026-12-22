@@ -391,6 +391,14 @@ def test_openai_root_ref_must_lead_to_an_object(target):
     assert _sev(schema, "openai") == {"openai-root-must-be-object": "error"}
 
 
+def test_openai_root_type_is_judged_before_its_ref():
+    defs = {"$defs": {"Obj": _obj(), "Str": {"type": "string"}}}
+    typed = {"type": "object", "$ref": "#/$defs/Str", "additionalProperties": False, **defs}
+    assert _sev(typed, "openai") == {}
+    findings = lint({"type": "string", "$ref": "#/$defs/Obj", **defs}, "openai")
+    assert [f.json_pointer for f in findings] == ["#/type"]
+
+
 @pytest.mark.parametrize("provider", ["openai", "cohere"])
 def test_a_boolean_root_is_not_an_object(provider):
     assert _sev(True, provider) == {f"{provider}-root-must-be-object": "error"}
@@ -473,6 +481,12 @@ def test_recursion_through_an_anchor_is_found(provider):
     assert _sev(plain, provider) == {}
 
 
+@pytest.mark.parametrize("anchor", ["", 5, None])
+def test_an_empty_or_malformed_anchor_does_not_hide_a_loop(anchor):
+    schema = _obj(me={"$ref": "#"}, x={"type": "string", "$anchor": anchor})
+    assert _sev(schema, "gemini") == {"gemini-ref-recursion-risk": "warning"}
+
+
 def test_gemini_recursion_only_warns():
     # Supported (the docs have an example), with advice to keep the reference optional.
     schema = _obj(child={"anyOf": [{"$ref": "#"}, {"type": "null"}]})
@@ -549,6 +563,29 @@ def test_cohere_new_rules_warn_because_the_docs_do_not_say_what_happens():
 
 # --- Every pack ----------------------------------------------------------------
 
+@pytest.mark.parametrize("value", [True, False, None, 5, "name", {}, [["x"]], [{}], ["a", 1]])
+@pytest.mark.parametrize("on_root", [True, False])
+def test_a_required_that_is_not_a_list_of_strings_is_one_error(on_root, value):
+    schema = _obj(name={"type": "string"})
+    node = schema if on_root else schema["properties"]["name"]
+    node["required"] = value
+    pointer = "#/required" if on_root else "#/properties/name/required"
+
+    for provider in PROVIDERS:
+        findings = lint(schema, provider)
+        assert [(f.rule_id, f.severity, f.json_pointer) for f in findings] == [
+            (f"{provider}-malformed-required", "error", pointer)
+        ]
+        fixed, report = repair(schema, provider)
+        assert fixed == schema
+        assert report["manual_required"] == [f"{provider}-malformed-required @ {pointer}"]
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_property_named_required_is_not_the_keyword(provider):
+    assert _sev(_obj(required={"type": "boolean"}), provider) == {}
+
+
 _DOCS_HOSTS = {
     "openai": ("developers.openai.com", "github.com/openai/openai-python"),
     "anthropic": ("platform.claude.com",),
@@ -564,7 +601,10 @@ def test_an_error_must_cite_the_provider_itself(provider):
     for rule in load_rule_pack(provider)["rules"]:
         if rule["severity"] == "error":
             source = rule["doc_url"].removeprefix("https://")
-            assert source.startswith(_DOCS_HOSTS[provider]), rule["id"]
+            hosts = _DOCS_HOSTS[provider]
+            if rule["kind"] == "required_must_be_names":  # not valid JSON Schema anywhere
+                hosts = ("json-schema.org",)
+            assert source.startswith(hosts), rule["id"]
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -581,15 +621,15 @@ def test_rule_ids_are_unique_and_named_for_their_provider(provider):
 
 
 @pytest.mark.parametrize(
-    ("extra", "lossy"),
+    "extra",
     [
-        ({"properties": {"a": {"type": "string"}}}, False),
-        ({"properties": {"a": {"type": "string"}}, "additionalProperties": True}, True),
-        ({"additionalProperties": {"type": "string"}}, True),
-        ({}, True),  # a map with no listed keys could hold anything; now only {}
+        {"properties": {"a": {"type": "string"}}},
+        {"properties": {"a": {"type": "string"}}, "additionalProperties": True},
+        {"additionalProperties": {"type": "string"}},
+        {},
     ],
 )
-def test_repair_reports_closing_an_open_object_as_lossy(extra, lossy):
+def test_repair_reports_closing_an_object_as_lossy(extra):
     fixed, report = repair(_obj(o={"type": "object", **extra}), "anthropic")
     assert fixed["properties"]["o"]["additionalProperties"] is False
-    assert bool(report["lossy"]) is lossy
+    assert report["lossy"] == report["auto_fixed"] != []

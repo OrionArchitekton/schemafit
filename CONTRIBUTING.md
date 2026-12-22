@@ -14,6 +14,8 @@ well-grounded tool.
     `warning`, unless the docs name the whole class.
   - The source is weaker, such as a bug report, an example or an SDK's behavior:
     `warning`, and the `reason` says so. No speculative rules.
+  - One exception: a malformed `required` is not valid JSON Schema anywhere, so
+    that `error` cites the JSON Schema reference.
 - **Never auto-repair a keyword the provider accepts.** A `warning` must use
   `"auto_repair": "manual"`. If only some values are rejected, use a kind that
   looks at the value.
@@ -54,6 +56,7 @@ schemafit demo
 | `allof_nested_composition` | `keywords` | `allOf` has two or more members and one directly holds a listed keyword |
 | `allof_type_conflict` | none | `allOf` members declare types with nothing in common |
 | `object_requires` | `keyword`, `value` | an object does not set the keyword to that value |
+| `required_must_be_names` | none | `required` is not a list of strings |
 | `object_all_properties_required` | none | a property is missing from `required` |
 | `object_min_one_required` | none | an object has no `required` field |
 | `root_must_be_object` | optional `allow_root_ref` | the root is not `type: object`; with `allow_root_ref`, a root `$ref` is judged by the schema it leads to |

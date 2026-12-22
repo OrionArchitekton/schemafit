@@ -180,7 +180,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    rendered = json.dumps(fixed, indent=2, sort_keys=True)
+    rendered = json.dumps(fixed, indent=2)  # keep the input order: providers follow it
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(rendered + "\n")

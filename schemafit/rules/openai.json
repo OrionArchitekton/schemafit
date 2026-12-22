@@ -162,6 +162,14 @@
       "auto_repair": "strip",
       "reason": "OpenAI's guide lists only 'minItems' and 'maxItems' for arrays, and OpenAI's own schema checker flags 'uniqueItems': true.",
       "doc_url": "https://github.com/openai/openai-python/blob/94ba827/examples/check_job_inputs.py"
+    },
+    {
+      "id": "openai-malformed-required",
+      "kind": "required_must_be_names",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "Not valid JSON Schema: 'required' must be a list of property names. It belongs on the object that has the properties, not on a property.",
+      "doc_url": "https://json-schema.org/understanding-json-schema/reference/object#required"
     }
   ]
 }
