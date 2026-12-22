@@ -150,12 +150,17 @@ place alone and lists it as `MANUAL`, with what you can do about it.
 There is no search and no time limit in that decision, but some things always count as
 undecided, even if a value exists: a `pattern`, two or more items with `uniqueItems`, an
 integer when neither 0 nor a whole number next to a bound fits, several schemas for the
-same value, and a property with a keyword `repair` does not know, such as `nullable` or
-your own `x-...`.
+same value, and a property with a keyword `repair` does not know, such as your own
+`x-...`.
 
 If any `$ref` leads to a place `repair` does not read, such as `components` or another
 document, it changes nothing in that schema, because what stands there may depend on any
-other part.
+other part. The same goes for a schema with references and a `$id` below the root (in
+draft-04, an `id`), which can change where they lead.
+
+`repair` reads every schema as JSON Schema draft 2020-12. If `$schema` names an older
+draft, it works out no example from `prefixItems` or a list in `items`, because older
+drafts read those differently, and leaves the property for you.
 
 ## Use in CI
 

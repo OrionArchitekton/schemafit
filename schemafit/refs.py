@@ -65,7 +65,8 @@ def local_target(ref: object, anchors: dict[str, str]) -> str | None:
     """The JSON Pointer a local ``$ref`` leads to, or ``None`` if it is not one."""
     if not isinstance(ref, str):
         return None
-    ref = anchors.get(ref, ref)
+    if ref in anchors:
+        return anchors[ref]
     return unquote(ref) if ref == "#" or ref.startswith("#/") else None
 
 

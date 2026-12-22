@@ -23,6 +23,9 @@ steps that end when they add nothing new. What that cannot settle counts as not 
 a ``pattern``, two or more items with ``uniqueItems``, an integer when neither 0 nor a
 whole number next to a bound fits, and keywords this module does not know.
 
+Every schema is read as draft 2020-12. If ``$schema`` names an older one, no example is
+worked out from array keywords that it reads differently.
+
 The last two kinds of change need the object to be the only description of its value, because
 another schema may ask for exactly what this one no longer allows.
 """
@@ -30,6 +33,7 @@ another schema may ask for exactly what this one no longer allows.
 from __future__ import annotations
 
 import math
+import re
 
 from .linter import required_names
 from .model import Finding
@@ -85,7 +89,7 @@ _INVERTING = {
 _NEUTRAL = {
     "type", "title", "description", "default", "example", "examples", "deprecated",
     "discriminator", "nullable", "readOnly", "writeOnly",
-    "$comment", "$schema", "$id", "$anchor", *DEFS_KEYS,
+    "$comment", "$schema", "$id", "id", "$anchor", *DEFS_KEYS,
 }  # fmt: skip
 _BOUNDS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
 # Keywords ``_types_with_an_example`` can check. Any other one means: not shown.
@@ -94,6 +98,7 @@ _CHECKED = {
     "items", "prefixItems", "minItems", "maxItems", "uniqueItems",
     "properties", "required", "additionalProperties", "minProperties", "maxProperties",
 }  # fmt: skip
+_OLDER_DRAFT = re.compile(r"draft-0\d|draft/2019-09")
 # Where a restriction comes from: the keyword, and the pointer of the schema that has it.
 _Origin = tuple[str, str]
 _TYPES = frozenset({"null", "boolean", "integer", "number", "string", "array", "object"})
@@ -155,6 +160,13 @@ def _has_integer(node: dict) -> bool:
     )
 
 
+def _array_keyword_that_changed(node: dict) -> str | None:
+    """A keyword of ``node`` that drafts before 2020-12 read differently, or ``None``."""
+    if "prefixItems" in node:
+        return "prefixItems"
+    return "items" if isinstance(node.get("items"), list) else None
+
+
 def _next(why: str, step: str) -> str:
     return f"{why}. Next: {step}, then run repair again"
 
@@ -170,6 +182,8 @@ class Safety:
     def __init__(self, root: object, before: Safety | None = None) -> None:
         nodes = list(walk(root))
         self._nodes = {pointer: node for pointer, node, _ctx in nodes}
+        draft = str(self._nodes.get("#", {}).get("$schema"))
+        self._older_draft = bool(_OLDER_DRAFT.search(draft))
         anchors = anchors_of(nodes)
         self._targets: dict[str, str] = {}
         # Set if a reference leads to a place ``walk`` does not read. What stands there
@@ -184,17 +198,18 @@ class Safety:
                     self._targets[pointer] = target
                     continue
                 self._unread = _next(
-                    f"repair cannot follow {key!r} to {node[key]!r} at {pointer}, so it cannot "
-                    "tell what a change here affects",
+                    f"repair changed nothing in this schema, because it cannot follow {key!r} "
+                    f"to {node[key]!r} at {pointer}, and what stands there may use any part",
                     "put its target in $defs as an object and point a '$ref' there",
                 )
         # A nested ``$id`` changes what the references below it are relative to.
+        # Up to draft-04 it is called ``id``. Later that is a name like any other.
         for pointer, node in self._nodes.items():
-            for key in ("$id", "id"):
+            for key in ("$id", "id") if re.search("draft-0[34]", draft) else ("$id",):
                 if key in node and pointer != "#" and self._targets:
                     self._unread = _next(
-                        f"{key!r} at {pointer} can change where references lead, so repair "
-                        "cannot tell what a change here affects",
+                        f"repair changed nothing in this schema, because {key!r} at {pointer} "
+                        "can change where references lead",
                         f"take {key!r} out",
                     )
         if self._unread:
@@ -336,6 +351,14 @@ class Safety:
                 "write it as one, for example {'type': 'string'}",
             )
         if not self._has_example(pointer, name, properties[name]):
+            for at in self._reached_from({f"{pointer}/properties/{escape(name)}": ("", "")}):
+                key = _array_keyword_that_changed(self._nodes[at])
+                if self._older_draft and key and "array" not in self._examples.get(at, ()):
+                    return _next(
+                        f"{key!r} at {at} is read differently in the draft that '$schema' names, "
+                        "and repair reads every schema as draft 2020-12",
+                        "write that array for draft 2020-12 and name that draft in '$schema'",
+                    )
             return (
                 f"no value for {name!r} could be worked out. Next: if it can have one, let it "
                 f"also be null and run repair again, or add {name!r} to 'required' yourself. "
@@ -420,13 +443,14 @@ class Safety:
                 found.add("object")
         return frozenset(found & allowed)
 
-    @staticmethod
-    def _has_array(node: dict, at) -> bool:
+    def _has_array(self, node: dict, at) -> bool:
         size, first = node.get("minItems", 0), node.get("prefixItems", [])
         if type(size) is not int or not _in_range(node, max(size, 0), "minItems", "maxItems"):
             return False
         if size <= 0:
             return True
+        if self._older_draft and _array_keyword_that_changed(node):
+            return False
         if not isinstance(first, list) or (size > 1 and node.get("uniqueItems", False)):
             return False
         fits = all(at(schema, f"prefixItems/{i}") for i, schema in enumerate(first[:size]))

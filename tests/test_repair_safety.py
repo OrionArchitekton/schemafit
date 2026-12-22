@@ -10,10 +10,11 @@ import random
 
 import pytest
 from jsonschema import Draft202012Validator
+from jsonschema.validators import validator_for
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
 
-from schemafit import PROVIDERS, repair
+from schemafit import PROVIDERS, lint, repair
 from schemafit.linter import load_rule_pack
 from schemafit.model import Finding
 from schemafit.safety import Safety
@@ -334,6 +335,14 @@ CASES: dict[str, tuple[dict, object, set[str]]] = {
         {"x": 1},
         {"openai", "anthropic"},
     ),
+    "$ref to an $anchor under a name with a percent code": (
+        {
+            **_closed({"x": {"$ref": "#n"}}),
+            "$defs": {"%41": {"$anchor": "n", "enum": []}, "A": {}},
+        },
+        {},
+        {"openai"},
+    ),
     "$ref to a boolean there": (
         _into_replaced("#/additionalProperties/$defs/X", {"$defs": {"X": True}}),
         {"x": 1},
@@ -400,6 +409,55 @@ def test_repair_leaves_a_schema_with_an_anchor_that_is_used_twice():
     }
     for provider in PROVIDERS:
         assert repair(schema, provider)[0] == schema
+
+
+def test_repair_fixes_a_schema_with_named_parts_from_zod():
+    """Printed by ``z.toJSONSchema`` of zod/v4 3.25.76, with ``.meta({ id: "User" })``."""
+    schema = json.loads(
+        """{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",
+        "properties":{"lead":{"$ref":"#/$defs/User"},"deputy":{"$ref":"#/$defs/User"}},
+        "required":["lead"],"$defs":{"User":{"id":"User","type":"object",
+        "properties":{"name":{"type":"string"},"age":{"type":"number","minimum":0}},
+        "required":["name"]}}}"""
+    )
+    for provider in ("openai", "anthropic"):
+        fixed, report = repair(schema, provider)
+        assert report["manual_reasons"] == {}
+        assert not [f for f in lint(fixed, provider) if f.severity == "error"]
+        assert fixed["$defs"]["User"]["id"] == "User"
+    # In draft-04 an ``id`` changes where the references below it lead.
+    old = {**schema, "$schema": "http://json-schema.org/draft-04/schema#"}
+    fixed, report = repair(old, "openai")
+    assert fixed == old
+    assert "'id' at #/$defs/User" in report["manual_reasons"][report["manual_required"][0]]
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "http://json-schema.org/draft-06/schema#",
+        "http://json-schema.org/draft-07/schema#",
+        "https://json-schema.org/draft/2019-09/schema",
+    ],
+)
+def test_repair_leaves_arrays_that_an_older_draft_reads_differently(draft):
+    """Without ``prefixItems``, ``items: false`` allows no item at all."""
+    pair = {"type": "array", "minItems": 1, "prefixItems": [{}], "items": False}
+    schema = _closed({"v": pair}, **{"$schema": draft})
+    judge = validator_for(schema, default=None)
+    assert judge is not Draft202012Validator and judge(schema).is_valid({})
+    fixed, report = repair(schema, "openai")
+    assert fixed == schema
+    (reason,) = report["manual_reasons"].values()
+    assert "'prefixItems' at #/properties/v is read differently in the draft" in reason
+    # The step the line names works.
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    assert repair(schema, "openai")[0]["required"] == ["v"]
+    # A list in ``items`` was the older way to write the same. One schema there never changed.
+    for items, required in (([STRING], []), (STRING, ["v"])):
+        array = {"type": "array", "minItems": 1, "items": items}
+        fixed = repair(_closed({"v": array}, **{"$schema": draft}), "openai")[0]
+        assert fixed["required"] == required
 
 
 # Properties that can have a value, but not one that repair can work out.
@@ -501,7 +559,12 @@ _PATTERN = {**STRING, "pattern": "^a"}
 _ITEMS = {"type": "array", "items": _open(), "minItems": 2}
 # (what the line has to say, the schema, the schema after the step the line names)
 STEPS = [
-    ("not follow '$ref' to '#/x' at #/properties/v", {"$ref": "#/x"}, {"$ref": "#/$defs/A"}),
+    (
+        "repair changed nothing in this schema, because it cannot follow '$ref' to '#/x' at "
+        "#/properties/v",
+        {"$ref": "#/x"},
+        {"$ref": "#/$defs/A"},
+    ),
     ("used by 'oneOf' at #/properties/v", {"oneOf": [_A, _B]}, {"anyOf": [_A, _B]}),
     ("used by 'not' at #/properties/v", {"allOf": [{"not": _B}, _A]}, _A),
     ("used by 'if' at #/properties/v", {"if": _A, "then": _B}, {"anyOf": [_AB, _B]}),
@@ -797,19 +860,16 @@ def _places(schema: object, pointer: str = "#") -> dict[int, tuple[str, dict]]:
 def _refusals(validator: Draft202012Validator, value: object) -> list:
     """The single keywords that refuse ``value``, looking inside unions."""
     found = []
-    for error in validator.iter_errors(value):
-        inner = list(error.context)
+    todo = list(validator.iter_errors(value))
+    while todo:
+        error = todo.pop()
+        todo += error.context
         if error.validator == "unevaluatedProperties" and error.validator_value is not False:
             # jsonschema does not say why, so ask again for each of the values.
             below = validator.evolve(schema=error.validator_value)
             for item in error.instance.values():
-                found += _refusals(below, item)
-        while inner:
-            deeper = inner.pop()
-            inner += deeper.context
-            if not deeper.context:
-                found.append(deeper)
-        if not error.context:
+                todo += below.iter_errors(item)
+        elif not error.context:
             found.append(error)
     return found
 
