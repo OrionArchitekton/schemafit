@@ -168,9 +168,8 @@ which `$schema` is the reason. There are two cases:
 - A part has a `$schema` that names another draft than the root. A root without `$schema`
   counts as 2020-12.
 - A `$schema`, at the root or in a part, is not the address of one of the five drafts, such
-  as `https://json-schema.org/draft/2020-12/schema`. That goes for a dialect of your own and
-  for draft-03. The old address for the newest draft, `http://json-schema.org/schema#`, is
-  fine and counts as 2020-12.
+  as `https://json-schema.org/draft/2020-12/schema`. That goes for a dialect of your own,
+  for draft-03, and for `http://json-schema.org/schema#`, which names no draft.
 
 ## Use in CI
 

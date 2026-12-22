@@ -101,9 +101,8 @@ _CHECKED = {
     "properties", "required", "additionalProperties", "minProperties", "maxProperties",
 }  # fmt: skip
 # The addresses that name a draft ``repair`` knows. Draft-03 has keywords it does not read.
-# The one without a draft is the old address for the newest one.
 _DRAFTS = re.compile(
-    r"https?://json-schema\.org/(?:(draft(?:-0[467]|/2019-09|/2020-12))/)?schema#?"
+    r"https?://json-schema\.org/(draft(?:-0[467]|/2019-09|/2020-12))/schema#?"
 )
 _THIS_DRAFT = "draft/2020-12"
 # Where a restriction comes from: the keyword, and the pointer of the schema that has it.
@@ -134,7 +133,7 @@ def _draft_of(node: dict, default: str | None) -> str | None:
         return default
     name = node["$schema"]
     known = _DRAFTS.fullmatch(name) if isinstance(name, str) else None
-    return (known[1] or _THIS_DRAFT) if known else None
+    return known[1] if known else None
 
 
 def _constants(node: dict) -> list:

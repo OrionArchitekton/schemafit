@@ -14,7 +14,7 @@ from collections import OrderedDict
 from decimal import Decimal
 
 import pytest
-from jsonschema import Draft202012Validator
+from jsonschema import Draft7Validator, Draft202012Validator
 from jsonschema.validators import validator_for
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
@@ -526,6 +526,10 @@ _KNOWN = [
     for draft in ("draft-04", "draft-06", "draft-07", "draft/2019-09", "draft/2020-12")
     for end in ("", "#")
 ]
+# The old address without a draft. ``jsonschema`` reads it as the newest draft and Ajv as
+# draft-07. GenSON 1.4.0 writes the one with ``http`` and ``#`` by default.
+_NO_DRAFT = [f"{scheme}://json-schema.org/schema{end}" for scheme in ("http", "https")
+             for end in ("", "#")]  # fmt: skip
 
 
 @pytest.mark.parametrize("name", _KNOWN)
@@ -554,9 +558,7 @@ def test_a_part_may_name_the_draft_that_a_root_without_one_is_read_in():
         "https://json-schema.org/draft/2020-12/meta/core",
         "https://json-schema.org/draft/2021-01/schema",
         "https://json-schemaXorg/draft/2020-12/schema",
-        "http://json-schema.org/schema/",
-        "http://json-schema.org/schema#x",
-        "http://json-schema.org/hyper-schema#",
+        *_NO_DRAFT,
         "http://json-schema.org/draft-03/schema#",  # has keywords that repair does not read
         "http://json-schema.org/draft-05/schema#",
         "draft/2020-12",
@@ -579,38 +581,16 @@ def test_repair_changes_nothing_under_a_schema_name_it_does_not_know(name, root)
     _assert_nothing_changed(schema, f"'$schema' at #/properties/v is {name!r}, which is not")
 
 
-# The old address for the newest draft.
-_NEWEST = [f"{scheme}://json-schema.org/schema{end}" for scheme in ("http", "https")
-           for end in ("", "#")]  # fmt: skip
-
-
-@pytest.mark.parametrize("name", _NEWEST)
-def test_the_address_of_the_newest_draft_is_read_like_no_address(name):
-    """GenSON 1.4.0 writes ``http://json-schema.org/schema#`` into every schema."""
-    schema = {
-        "type": "object",
-        "properties": {
-            "a": INTEGER, "b": {"type": "object", "properties": {"c": STRING}, "required": ["c"]},
-        },
-        "required": ["a"],
-    }  # fmt: skip
-    for provider in PROVIDERS:
-        plain, report = repair(schema, provider)
-        assert repair({"$schema": name, **schema}, provider) == ({"$schema": name, **plain}, report)
-    fixed, report = repair({"$schema": name, **schema}, "openai")
-    assert report["manual_reasons"] == {}
-    assert fixed["required"] == ["a", "b"] and fixed["additionalProperties"] is False
-
-
-@pytest.mark.parametrize("name", _NEWEST)
-def test_the_address_of_the_newest_draft_below_the_root(name):
-    schema = _open({"v": {**_open({"q": STRING}), "$schema": name}})
-    for root in ({}, {"$schema": name}, {"$schema": _NEWEST[1]}, {"$schema": _DRAFT_2020}):
-        fixed, report = repair({**root, **schema}, "openai")
-        assert report["manual_reasons"] == {}
-        assert fixed["properties"]["v"]["required"] == ["q"]
-    says = "names draft 2020-12, and the root is read as draft-07"
-    _assert_nothing_changed({**schema, "$schema": _DRAFT_7}, says)
+@pytest.mark.parametrize("below", [None, *_NO_DRAFT])
+@pytest.mark.parametrize("name", _NO_DRAFT)
+def test_the_address_without_a_draft_is_not_read_as_the_newest_one(name, below):
+    pair = {**_PAIR, "$schema": below} if below else _PAIR
+    schema = {"$schema": name, **_closed({"v": pair})}
+    del schema["required"]
+    fixed, report = repair(schema, "openai")
+    assert "required" not in fixed and len(report["manual_required"]) == 1
+    for draft in (Draft7Validator, Draft202012Validator):
+        assert draft(schema).is_valid({}) and draft(fixed).is_valid({})
 
 
 def test_a_property_called_schema_names_no_draft():
