@@ -98,6 +98,20 @@ def test_repair_appends_missing_required_names_in_property_order():
     assert repair(schema, "openai")[0]["required"] == ["m", "z", "a", "k"]
 
 
+@pytest.mark.parametrize(
+    ("listed", "expected"),
+    [(["a", "a"], ["a", "b", "c"]), (["c", "a"], ["c", "a", "b"])],
+)
+def test_repair_lists_each_required_name_once_and_keeps_the_listed_order(listed, expected):
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {name: {"type": "string"} for name in ("a", "b", "c")},
+        "required": listed,
+    }
+    assert repair(schema, "openai")[0]["required"] == expected
+
+
 def _open(name: str) -> dict:
     """An open object that requires one property."""
     return {"type": "object", "properties": {name: {"type": "string"}}, "required": [name]}
@@ -123,6 +137,9 @@ def _open(name: str) -> dict:
             "$defs": {"One": {"$ref": "#/$defs/Two"}, "Two": _open("a")},
         },
         {"type": "array", "items": _open("a"), "contains": _open("b")},
+        # A single-member allOf, but its member is not alone.
+        {**_open("b"), "allOf": [_open("a")]},
+        {"allOf": [{"allOf": [_open("a"), _open("b")]}], "description": "where"},
     ],
 )
 def test_repair_does_not_close_objects_that_share_a_value(schema, provider):
@@ -175,3 +192,20 @@ def test_repair_edits_nothing_under_not_or_if(keyword, inner, defs, provider):
     fixed, report = repair(schema, provider)
     assert fixed == schema
     assert report["manual_required"] and not report["auto_fixed"]
+
+
+def test_repair_closes_the_target_of_a_single_member_allof():
+    # Older Pydantic versions write a described reference this way.
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "home": {"allOf": [{"$ref": "#/$defs/Address"}], "description": "where"}
+        },
+        "required": ["home"],
+        "$defs": {"Address": _open("street")},
+    }
+    fixed, report = repair(schema, "anthropic")
+    assert fixed["$defs"]["Address"]["additionalProperties"] is False
+    assert report["manual_required"] == []
+    assert lint(fixed, "anthropic") == []

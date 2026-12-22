@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-23
 
 Every rule was checked against the provider's own documentation. Several were
 wrong. **Expect different results:** Anthropic now fails any schema with an

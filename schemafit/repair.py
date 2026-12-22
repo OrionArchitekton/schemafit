@@ -61,8 +61,7 @@ def repair(schema: object, provider: str) -> tuple[Any, dict]:
         elif strategy == "fill_required":
             props = node.get("properties")
             if isinstance(props, dict):
-                required = node.get("required", [])
-                node["required"] = required + [name for name in props if name not in required]
+                node["required"] = list(dict.fromkeys([*node.get("required", []), *props]))
                 report["auto_fixed"].append(tag)
                 report["lossy"].append(tag)  # optional fields made required
             else:

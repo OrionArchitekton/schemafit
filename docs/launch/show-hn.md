@@ -54,7 +54,7 @@ Bedrock and Vertex, which aren't covered yet.
 
 ## Pre-post checklist
 
-- [ ] v0.5.1 tagged and on PyPI, so the README demo output matches `uvx schemafit`
+- [ ] v0.6.0 tagged and on PyPI, so the README demo output matches `uvx schemafit`
 - [ ] Re-run the demo command above from a clean shell on post day
 - [ ] Re-check the Anthropic and Gemini rules against current provider docs
 - [ ] Be around for the first two hours to answer comments

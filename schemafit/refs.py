@@ -21,7 +21,8 @@ _COMBINING = (
     "$ref", "allOf", "anyOf", "oneOf", "not", "if", "then", "else",
     "dependentSchemas", "dependencies", "patternProperties", "contains",
 )
-# A union or ``$ref`` with only these beside it is the one description of its value.
+# A union, ``$ref`` or one-member ``allOf`` with only these beside it is the one
+# description of its value.
 _NEUTRAL = {
     "type", "title", "description", "default", "example", "examples", "deprecated",
     "discriminator", "nullable", "readOnly", "writeOnly",
@@ -151,7 +152,10 @@ def sharing_a_value(nodes: list[tuple[str, dict, frozenset[str]]]) -> set[str]:
         combining = [key for key in _COMBINING if key in node]
         if combining:
             beside.add(pointer)
-            alone = combining in (["$ref"], ["anyOf"], ["oneOf"])
+            members = node.get("allOf")
+            alone = combining in (["$ref"], ["anyOf"], ["oneOf"]) or (
+                combining == ["allOf"] and isinstance(members, list) and len(members) == 1
+            )
             if not alone or node.keys() - _NEUTRAL - {*combining}:
                 starts.append(pointer)
     return beside | reached_from(nodes, starts)

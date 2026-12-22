@@ -32,9 +32,9 @@ echo '{"type":"object","additionalProperties":false,"properties":{"sku":{"type":
   | uvx schemafit lint - --provider openai,anthropic,gemini,mistral,cohere
 ```
 
-Output (exit code 1, so a CI job fails here). These rules are not in the 0.5.1
-release on PyPI. Version 0.5.1 also reports `pattern` as an Anthropic error,
-which is wrong: Anthropic supports it. See [CHANGELOG.md](https://github.com/OrionArchitekton/schemafit/blob/main/CHANGELOG.md).
+Output of version 0.6.0 (exit code 1, so a CI job fails here). Earlier versions
+also report `pattern` as an Anthropic error, which is wrong: Anthropic supports
+it. See [CHANGELOG.md](https://github.com/OrionArchitekton/schemafit/blob/main/CHANGELOG.md).
 
 ```
 [openai] PASS: 0 error(s), 0 warning(s)
@@ -132,7 +132,7 @@ schemafit demo
 GitHub Actions (this repo ships a composite action):
 
 ```yaml
-- uses: OrionArchitekton/schemafit@v0.5.0
+- uses: OrionArchitekton/schemafit@v0.6.0
   with:
     schema: schemas/tool.json
     providers: openai,anthropic,gemini
@@ -142,7 +142,7 @@ Or directly / as a pre-commit hook (`.pre-commit-hooks.yaml` is included):
 
 ```yaml
 - repo: https://github.com/OrionArchitekton/schemafit
-  rev: v0.5.0
+  rev: v0.6.0
   hooks:
     - id: schemafit
       args: ["--provider", "openai,anthropic,gemini"]
