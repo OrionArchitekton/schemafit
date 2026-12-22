@@ -94,6 +94,18 @@ def test_repair_says_why_it_left_something(tmp_path, capsys):
     )
 
 
+def test_repair_says_what_each_change_costs(tmp_path, capsys):
+    schema = {"type": "object", "additionalProperties": False, "properties": {"a": {}}}
+    assert main(["repair", _write(tmp_path, schema), "--provider", "openai"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {**schema, "required": ["a"]}
+    assert captured.err.splitlines() == [
+        "repair: auto_fixed=1 lossy=1 manual_required=0",
+        "  LOSSY openai-all-properties-required @ #/properties/a: "
+        "a value that leaves out 'a' no longer fits",
+    ]
+
+
 def test_providers_command(capsys):
     assert main(["providers"]) == 0
     assert "anthropic" in capsys.readouterr().out

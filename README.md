@@ -54,11 +54,12 @@ it. See [CHANGELOG.md](https://github.com/OrionArchitekton/schemafit/blob/main/C
 ```
 
 No uv? `pip install schemafit` (Python 3.11+), then run the same line without
-`uvx`. To get a provider-valid variant, swap `lint ... --provider ...` for
-`repair - --provider anthropic`; it prints the fixed schema, counts the fixes that
-change what it accepts (`lossy=`), and lists what it left for you and why
-(`MANUAL`). It makes a change only if it can show that something your schema
-accepts today still fits afterwards.
+`uvx`. To get a repaired variant, swap `lint ... --provider ...` for
+`repair - --provider anthropic`. It prints the fixed schema, then lists each change
+with what it costs (`LOSSY`) and each place it left for you with the reason
+(`MANUAL`). **`repair` keeps at least one value that fits today; it does not promise
+that every value that fits today still fits.** For example, OpenAI strict mode wants
+every property in `required`, so a value that leaves one out no longer fits.
 
 ## Benchmark: a static check of 50 public schemas
 
@@ -124,13 +125,25 @@ schemafit lint my-schema.json --provider openai --live-verify
 # Also fail on warnings (e.g. Gemini $ref recursion risk):
 schemafit lint my-schema.json --provider gemini --strict
 
-# Emit a best-effort provider-valid variant (lossy transforms are flagged):
+# Fix what can be shown to be safe, and list what each change costs:
 schemafit repair my-schema.json --provider anthropic --out fixed.json
 
 # List supported providers / run a hermetic end-to-end proof:
 schemafit providers
 schemafit demo
 ```
+
+### When `repair` makes a change
+
+Only when it can show that some value still fits: either a value that fits today still
+fits once its unlisted keys are dropped, or an example of the property can be worked out
+from the schema's own keywords. When it cannot decide, it leaves the place alone and
+lists it as `MANUAL`.
+
+There is no search and no time limit in that decision, but some things always count as
+undecided, even if a value exists: a `pattern`, two or more items with `uniqueItems`, an
+integer when neither 0 nor a whole number next to a bound fits, several schemas for the
+same value, and a reference it cannot follow.
 
 ## Use in CI
 

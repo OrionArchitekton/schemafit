@@ -10,9 +10,17 @@ There are three kinds of change:
   looser part makes the whole stricter: under ``not``, ``if``, ``oneOf`` and
   ``contains``.
 * Closing an object is safe if the value still fits without its unlisted keys.
-* Requiring a property is safe if an example for it can be shown to exist.
+* Requiring a property is safe if an example for it can be worked out.
 
-The last two need the object to be the only description of its value, because
+This keeps at least one value, not every value: one that leaves out a property which
+is now required no longer fits.
+
+Nothing is searched for or timed. An example is worked out from the keywords alone, in
+steps that end when they add nothing new. What that cannot settle counts as not shown:
+a ``pattern``, two or more items with ``uniqueItems``, an integer when neither 0 nor a
+whole number next to a bound fits, and keywords this module does not know.
+
+The last two kinds of change need the object to be the only description of its value, because
 another schema may ask for exactly what this one no longer allows.
 """
 
@@ -213,7 +221,7 @@ class Safety:
         if len({*names, *properties}) > most:
             return "maxProperties may not leave room for it"
         if not self._has_example(pointer, name, properties[name]):
-            return "it may be impossible to give it a value"
+            return "no value for it could be worked out"
         return None
 
     def _has_example(self, pointer: str, name: str, schema: object) -> bool:
@@ -265,7 +273,8 @@ class Safety:
         self, pointer: str, node: dict, examples: dict[str, frozenset[str]]
     ) -> frozenset[str]:
         allowed = node.get("type", list(_TYPES))
-        allowed = set(allowed) if isinstance(allowed, list) else {allowed}
+        allowed = allowed if isinstance(allowed, list) else [allowed]
+        allowed = {name for name in allowed if isinstance(name, str)}
         if "number" in allowed:
             allowed.add("integer")
 

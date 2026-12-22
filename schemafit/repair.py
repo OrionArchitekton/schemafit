@@ -1,9 +1,9 @@
 """Best-effort, conservative auto-repair toward a provider-valid schema.
 
 Repair makes a change only if :mod:`.safety` can show that a value the schema
-accepts today still fits afterwards. Every change is reported as lossy, because it
-changes what the schema accepts. Everything else is returned as ``manual_required``
-with the reason, rather than guessed.
+accepts today still fits afterwards. That is one value, not every value, so each
+change is reported as lossy, and ``lossy_reasons`` says in words what it costs.
+Everything else is returned as ``manual_required`` with the reason, rather than guessed.
 """
 
 from __future__ import annotations
@@ -28,12 +28,14 @@ def _copy(value: object) -> Any:
 def repair(schema: object, provider: str) -> tuple[Any, dict]:
     """Return ``(fixed_schema, report)``.
 
-    report = {auto_fixed: [...], lossy: [...], manual_required: [...], manual_reasons: {...}}
-    Each entry is a short ``"<rule_id> @ <pointer>"`` string; ``manual_reasons`` maps
-    each one left for a person to the reason.
+    report = {auto_fixed: [...], lossy: [...], lossy_reasons: {...},
+              manual_required: [...], manual_reasons: {...}}
+    Each entry is a short ``"<rule_id> @ <pointer>"`` string. ``lossy_reasons`` maps each
+    change to what it does to the values that fit, and ``manual_reasons`` maps each place
+    left for a person to the reason.
     """
     fixed = _copy(schema)
-    report: dict[str, Any] = {"auto_fixed": [], "lossy": []}
+    report: dict[str, Any] = {"auto_fixed": [], "lossy": [], "lossy_reasons": {}}
 
     # One fix can make another one safe, so go on until nothing changes.
     before_dropping: Safety | None = None
@@ -56,19 +58,24 @@ def repair(schema: object, provider: str) -> tuple[Any, dict]:
                 continue
             if finding.auto_repair == "strip":
                 node.pop(finding.keyword, None)
+                loss = f"{finding.keyword!r} is no longer checked, so more values fit"
                 before_dropping = before_dropping or safety
             elif finding.auto_repair == "set_false":
                 node[finding.keyword] = False
+                loss = "a value with a key that is not in properties no longer fits"
             else:  # fill_required
                 # The names already listed keep their order; new ones follow property order.
                 new = added.setdefault(finding.node_pointer, set())
-                new.add(finding.json_pointer.removeprefix(f"{finding.node_pointer}/properties/"))
+                missing = finding.json_pointer.removeprefix(f"{finding.node_pointer}/properties/")
+                new.add(missing)
+                loss = f"a value that leaves out {missing!r} no longer fits"
                 listed = [name for name in node.get("required", []) if name not in new]
                 filled = [name for name in node["properties"] if name in new]
                 node["required"] = list(dict.fromkeys([*listed, *filled]))
             # Every fix changes what the schema accepts.
             report["auto_fixed"].append(tag)
             report["lossy"].append(tag)
+            report["lossy_reasons"][tag] = loss
             changed = True
 
     report["manual_required"] = list(reasons)

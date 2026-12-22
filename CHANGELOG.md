@@ -40,8 +40,8 @@ now fails only a malformed `required`.
   impossible, or by closing an object that needs a name it does not list
   (`required`, `minProperties`, an object `const` or `enum`, a second schema for the
   same value, a `$ref` into the part that is replaced, and similar). Those places are
-  now left for you, so expect more `MANUAL` lines. Every object it does close counts
-  as lossy.
+  now left for you, so expect more `MANUAL` lines. `repair` keeps at least one value
+  that fits today; it does not promise that every value that fits today still fits.
 - **`repair` goes on until it finds nothing more to fix**, so a second run changes
   nothing, unless the first one dropped a constraint: then a property it left as
   impossible can have become possible.
@@ -68,8 +68,9 @@ now fails only a malformed `required`.
   `uniqueItems`, `contains`, `allOf`), and `anyOf` or `oneOf` beside `type`.
 - **Cohere warnings:** regex anchors and lookarounds in `pattern`, and `format`
   values outside the documented four.
-- `repair` says why it left each place: after each `MANUAL` line in the CLI, and as
-  `manual_reasons` in the report of the Python function.
+- `repair` says what each change costs and why it left each place: in `LOSSY` and
+  `MANUAL` lines in the CLI, and as `lossy_reasons` and `manual_reasons` in the report
+  of the Python function. For example: "a value that leaves out 'x' no longer fits".
 - New rule kinds for value-aware and structural checks, listed in
   `CONTRIBUTING.md`. Existing kinds and rule files work as before.
 - `benchmarks/RESULTS-2026-12-21.md`: the same 50 schemas under the old and the

@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import random
 
@@ -290,6 +289,54 @@ def test_repair_leaves_what_it_cannot_show_is_safe(name):
             assert report["manual_required"], provider
 
 
+# Properties that can have a value, but not one that repair can work out.
+UNDECIDED = {
+    "a pattern": {**STRING, "pattern": "^[a-z]+$"},
+    "a number that is not next to a bound": {**INTEGER, "minimum": 1, "multipleOf": 7},
+    "items that must differ": {
+        "type": "array", "items": STRING, "minItems": 2, "uniqueItems": True,
+    },
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", UNDECIDED)
+def test_repair_leaves_what_it_cannot_decide(name):
+    schema = _closed({"a": STRING, "b": UNDECIDED[name]}, ("a",))
+    fixed, report = repair(schema, "openai")
+    assert fixed["required"] == ["a"]
+    assert report["manual_reasons"] == {
+        "openai-all-properties-required @ #/properties/b": "no value for it could be worked out"
+    }
+
+
+@pytest.mark.parametrize("malformed", [[[]], [{}], {}, [["string"], "string"], 5, None])
+def test_repair_survives_a_malformed_type(malformed):
+    schema = _closed({"a": STRING, "b": {"type": malformed, "items": {}}}, ("a",))
+    for provider in PROVIDERS:
+        repair(schema, provider)
+
+
+def test_repair_says_in_words_what_no_longer_fits():
+    schema = {
+        "type": "object",
+        "properties": {"a": STRING, "b": {"type": "array", "uniqueItems": True}},
+        "required": ["b"],
+    }
+    report = repair(schema, "openai")[1]
+    assert report["lossy_reasons"] == {
+        "openai-additional-properties-false @ #": (
+            "a value with a key that is not in properties no longer fits"
+        ),
+        "openai-all-properties-required @ #/properties/a": (
+            "a value that leaves out 'a' no longer fits"
+        ),
+        "openai-no-uniqueItems @ #/properties/b/uniqueItems": (
+            "'uniqueItems' is no longer checked, so more values fit"
+        ),
+    }
+    assert sorted(report["lossy_reasons"]) == sorted(report["lossy"])
+
+
 # --- The rule in general: many random schemas --------------------------------------
 
 _SCALARS: list[object] = [
@@ -305,6 +352,7 @@ _REFS = [
     "#/$defs/X", "#/$defs/Y", "#/$defs/X", "#/$defs/Y", "#", "#why", "#/properties/a",
     "#/additionalProperties", "https://example.com/s#/$defs/X", _ELSEWHERE,
 ]  # fmt: skip
+# The first one present says what an unlisted key may hold.
 _EXTRAS = ("additionalProperties", "unevaluatedProperties")
 # Endings of the rules whose fix adds something instead of dropping a constraint.
 _KEEPS = ("-additional-properties-false", "-all-properties-required")
@@ -397,20 +445,36 @@ def _random_root(rng: random.Random) -> dict:
     return root
 
 
-def _parts(rng: random.Random, schema: object, root: dict, depth: int) -> list[dict]:
-    """The schemas that describe one value, taking one branch of each choice."""
-    if not isinstance(schema, dict) or depth > 6:
-        return []
-    found = [schema]
+def _target(schema: dict, root: dict) -> object:
+    """What the ``$ref`` of ``schema`` leads to."""
     ref = str(schema.get("$ref", ""))
-    target = {
+    return {
         "#": root,
         "#why": root["$defs"]["Y"],
         _ELSEWHERE: root["$defs"]["X"],
         "#/properties/a": root.get("properties", {}).get("a"),
         "#/additionalProperties": root.get("additionalProperties"),
     }.get(ref, root["$defs"].get(ref[-1:]) if "/$defs/" in ref else None)
-    chosen = [target, *schema.get("allOf", [])]
+
+
+def _circular(schema: object, root: dict, above: tuple = ()) -> bool:
+    """True if ``schema`` applies itself to the same value again."""
+    if not isinstance(schema, dict):
+        return False
+    same_value = [_target(schema, root), *schema.get("dependentSchemas", {}).values()]
+    same_value += [schema.get(key) for key in ("not", "if", "then")]
+    same_value += [part for key in ("allOf", "anyOf", "oneOf") for part in schema.get(key, [])]
+    return any(schema is other for other in above) or any(
+        _circular(part, root, (*above, schema)) for part in same_value
+    )
+
+
+def _parts(rng: random.Random, schema: object, root: dict, depth: int) -> list[dict]:
+    """The schemas that describe one value, taking one branch of each choice."""
+    if not isinstance(schema, dict) or depth > 6:
+        return []
+    found = [schema]
+    chosen = [_target(schema, root), *schema.get("allOf", [])]
     chosen += [rng.choice(schema[key]) for key in ("anyOf", "oneOf") if key in schema]
     if rng.random() < 0.5:
         chosen += [schema.get("then"), *schema.get("dependentSchemas", {}).values()]
@@ -441,7 +505,7 @@ def _guess(rng: random.Random, schemas: list, root: dict, depth: int = 0) -> obj
             name: _guess(
                 rng,
                 [p["properties"][name] for p in parts if name in p.get("properties", {})]
-                or [p[key] for p in parts for key in _EXTRAS if key in p],
+                or [p[key] for p in parts for key in [k for k in _EXTRAS if k in p][:1]],
                 root,
                 depth + 1,
             )
@@ -462,22 +526,94 @@ def _guess(rng: random.Random, schemas: list, root: dict, depth: int = 0) -> obj
 
 def _accepted(schema: object, values: list) -> list:
     """The values ``schema`` accepts."""
-    validator, accepted = _validator(schema), []
-    for value in values:
-        # A reference that leads straight back to itself has no answer.
-        with contextlib.suppress(RecursionError):
-            if validator.is_valid(value):
-                accepted.append(value)
-    return accepted
+    validator = _validator(schema)
+    return [value for value in values if validator.is_valid(value)]
+
+
+def _places(schema: object, pointer: str = "#") -> dict[int, tuple[str, dict]]:
+    """Every object in ``schema`` by identity, with the pointer that leads to it."""
+    found = {id(schema): (pointer, schema)} if isinstance(schema, dict) else {}
+    items = schema.items() if isinstance(schema, dict) else enumerate(schema)
+    for key, item in items:
+        if isinstance(item, dict | list):
+            found |= _places(item, f"{pointer}/{key}")
+    return found
+
+
+def _refusals(validator: Draft202012Validator, value: object) -> list:
+    """The single keywords that refuse ``value``, looking inside unions."""
+    found = []
+    for error in validator.iter_errors(value):
+        inner = list(error.context)
+        if error.validator == "unevaluatedProperties" and error.validator_value is not False:
+            # jsonschema does not say why, so ask again for each of the values.
+            below = validator.evolve(schema=error.validator_value)
+            for item in error.instance.values():
+                found += _refusals(below, item)
+        while inner:
+            deeper = inner.pop()
+            inner += deeper.context
+            if not deeper.context:
+                found.append(deeper)
+        if not error.context:
+            found.append(error)
+    return found
+
+
+def unexplained_loss(schema: dict, fixed: dict, report: dict, value: object) -> str | None:
+    """Why the report does not explain that ``value`` fits ``schema`` but not ``fixed``."""
+    # A copy, because the generator uses one object in several places.
+    before = dict(_places(json.loads(json.dumps(schema))).values())
+    after = _places(fixed)
+    explained = 0
+    for error in _refusals(_validator(fixed), value):
+        if id(error.schema) not in after:
+            continue  # ``false``, or the other document
+        pointer, node = after[id(error.schema)]
+        keyword, old = error.validator, before[pointer]
+        if keyword == "required":
+            listed = old.get("required", [])
+            needed = [
+                (f"-all-properties-required @ {pointer}/properties/{name}", f"leaves out {name!r}")
+                for name in node["required"]
+                if name not in error.instance and name not in listed
+            ]
+        elif keyword == "additionalProperties" and old.get(keyword) is not False:
+            place = f"{pointer}/{keyword}" if keyword in old else pointer
+            words = "a key that is not in properties"
+            needed = [(f"-additional-properties-false @ {place}", words)]
+        elif keyword == "unevaluatedProperties" or old.get(keyword) == node[keyword]:
+            continue  # not changed by repair, or looked into above
+        else:
+            return f"{keyword} at {pointer} changed"
+        for ending, words in needed:
+            if not any(
+                tag.endswith(ending) and words in reason
+                for tag, reason in report["lossy_reasons"].items()
+            ):
+                return f"no lossy entry {ending!r} with {words!r}"
+            explained += 1
+    return None if explained else "nothing repair changed refuses it"
 
 
 def check_random_schemas(seed: int, count: int) -> dict[str, int]:
-    """Repair ``count`` random schemas for every provider. Fails if one loses all its values."""
+    """Repair ``count`` random schemas for every provider and check two things.
+
+    (a) At least one value that fitted still fits.
+    (b) Every value that no longer fits is explained by a lossy entry for that place.
+    """
     rng = random.Random(seed)
-    totals = dict.fromkeys(("schemas", "with a value", "changed", "partly left"), 0)
+    totals = dict.fromkeys(
+        ("schemas", "with a value", "changed", "partly left",
+         "values kept", "values explained", "circular"), 0,
+    )  # fmt: skip
     for _ in range(count):
         schema = _random_root(rng)
         totals["schemas"] += 1
+        if any(_circular(node, schema) for _pointer, node in _places(schema).values()):
+            # It has no defined meaning, and the validator cannot judge it. CASES has one.
+            totals["circular"] += 1
+            continue
         before = _accepted(schema, [*_VALUES, *(_guess(rng, [schema], schema) for _ in range(12))])
         if not before:
             continue
@@ -492,17 +628,29 @@ def check_random_schemas(seed: int, count: int) -> dict[str, int]:
                 continue
             totals["changed"] += 1
             totals["partly left"] += bool(report["manual_required"])
-            if not _accepted(fixed, before):
+            kept = _accepted(fixed, before)
+            totals["values kept"] += len(kept)
+            for value in before:
+                # Not ``value in kept``: Python calls 0 and False equal.
+                if not any(value is other for other in kept):
+                    problem = unexplained_loss(schema, fixed, report, value)
+                    assert problem is None, (
+                        f"{provider}: {problem}: {json.dumps(value)}: {json.dumps(schema)}"
+                    )
+                    totals["values explained"] += 1
+            if not kept:
                 # Look for another value that both accept, for example one with every property.
-                more = [_guess(rng, [side], side) for side in (schema, fixed) for _ in range(300)]
-                assert _accepted(schema, _accepted(fixed, more)), (
+                more = (_guess(rng, [side], side) for _ in range(5000) for side in (schema, fixed))
+                old, new = _validator(schema), _validator(fixed)
+                assert any(new.is_valid(value) and old.is_valid(value) for value in more), (
                     f"{provider}: {json.dumps(schema)} became {json.dumps(fixed)}"
                 )
     return totals
 
 
-def test_repair_never_loses_every_valid_value():
+def test_repair_keeps_a_valid_value_and_explains_every_lost_one():
     totals = check_random_schemas(seed=13, count=1500)
     # Guard against a test that checks nothing.
     assert totals["with a value"] > 800, totals
     assert totals["changed"] > 800, totals
+    assert totals["values explained"] > 800, totals
