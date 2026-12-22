@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.6.0] - unreleased
+## [0.6.0] - 2026-12-23
 
 Every rule was checked against the provider's own documentation. Several were
 wrong. **Expect different results:** Anthropic now fails any schema with an
@@ -137,6 +137,12 @@ schema.
 - `gemini-anyof-version-sensitive` and `gemini-open-dict-version-sensitive`.
   Gemini's docs list both `anyOf` and schema-valued `additionalProperties` as
   supported.
+
+### Known
+- **Name each provider and each file only once with `--live-verify`.** If you name one twice
+  and the two answers differ, the first answer can be missing from the report.
+- **We have never made a real provider call.** `--live-verify` was tested with simulated
+  answers only.
 
 ## [0.5.1] - 2026-10-24
 
