@@ -30,15 +30,31 @@ jobs:
           echo "ok: bad schema correctly failed CI"
       - name: lint must PASS on a clean schema
         run: schemafit lint fixtures/portable-good.json --provider openai,anthropic,gemini,mistral,cohere
-      - name: lint must catch rule-pack drift on mock (v0.5)
-        # Pin the hermetic proof to the mock client: clear the provider key so this
-        # step is deterministic regardless of any ambient COHERE_API_KEY secret
-        # (--live-verify selects the real client purely on key presence).
+      - name: --live-verify without a key must confirm nothing (clean and bad schema)
+        # Clear the keys so that no ambient secret can turn this into a real call.
         env:
-          COHERE_API_KEY: ""
+          OPENAI_API_KEY: ""
+          ANTHROPIC_API_KEY: ""
+          GEMINI_API_KEY: ""
         run: |
-          if schemafit lint fixtures/drift-mock-bad.json --provider cohere --live-verify; then
-            echo "BUG: expected non-zero on drift-mock case" >&2
+          all=openai,anthropic,gemini,mistral,cohere
+          # Clean schema: exit 0. No finding, so only the live block can say "mock".
+          schemafit lint fixtures/portable-good.json --provider "$all" --live-verify --format json > good.json
+          # Schema with static errors: still exit 1, and still nobody was asked.
+          rc=0
+          schemafit lint fixtures/anthropic-bad.json --provider "$all" --live-verify --format json > bad.json || rc=$?
+          if [ "$rc" -ne 1 ]; then
+            echo "BUG: expected exit 1 from the static errors, got $rc" >&2
             exit 1
           fi
-          echo "ok: drift-mock correctly failed CI"
+          for report in good.json bad.json; do
+            jq --exit-status '
+              [.[][]] | length == 5 and all(.[];
+                has("confirmed_by_provider") and .confirmed_by_provider == null
+                and .live_verify.client == "mock" and .live_verify.verdict == "not_sent"
+                and all(.findings[]; .confirmed_by_provider == null
+                  and (.kind | IN("drift", "live-rejection", "request-error") | not)))
+            ' "$report" || { echo "BUG: $report claims a provider answered" >&2; exit 1; }
+          done
+          jq --exit-status '[.[][].findings[]] | length > 0' bad.json
+          echo "ok: without a key nothing is confirmed and static errors still fail"

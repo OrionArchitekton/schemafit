@@ -17,7 +17,7 @@ from dataclasses import replace
 
 from . import __version__, report
 from .linter import PROVIDERS, has_errors, lint, lint_multi, load_rule_pack
-from .live import resolve_drift_doc_url, verify_providers
+from .live import LiveResult, resolve_drift_doc_url, verify_providers
 from .model import Finding
 from .repair import repair
 
@@ -55,10 +55,60 @@ def _parse_providers(spec: str) -> list[str]:
     return provs
 
 
+def _live_finding(lr: LiveResult, *, had_static_error: bool) -> Finding | None:
+    """The finding for a live check that must fail CI, or None.
+
+    A refusal must surface as a first-class finding so that it appears in JSON and SARIF
+    (not only in the exit code). Otherwise a static-pass / live-reject run exits 1 while
+    emitting an EMPTY SARIF run, which GitHub code-scanning treats as "all clear" and
+    can clear stale alerts. The mock and an abstaining provider refuse nothing.
+    """
+    doc_url = ""
+    if lr.request_error:
+        kind = "request-error"
+        reason = (
+            f"{lr.provider} refused the request, but its answer does not say, in a way "
+            f"a program can rely on, that the schema is the cause. The schema is neither "
+            f"confirmed nor refused. Read the message: {lr.detail}"
+        )
+    elif lr.accepted is not False:
+        return None
+    elif had_static_error:
+        kind = "live-rejection"
+        reason = f"Live provider verification rejected the schema ({lr.client}): {lr.detail}"
+    else:
+        # Rule-pack DRIFT (static PASS + live REJECT): the pack did not catch a
+        # constraint that the provider enforces.
+        kind = "drift"
+        reason = (
+            f"Rule-pack drift detected for {lr.provider}: live verification "
+            f"rejected the schema but static pack had no errors. The pack may lag the "
+            f"provider, or the schema may exceed a size limit the pack does not check "
+            f"(client={lr.client}): {lr.detail}"
+        )
+        # use pure helper: first rules[].doc_url, never pack["doc"]
+        try:
+            doc_url = resolve_drift_doc_url(load_rule_pack(lr.provider))
+        except Exception:
+            doc_url = ""
+    return Finding(
+        provider=lr.provider,
+        rule_id=f"{lr.provider}-{kind}",
+        kind=kind,
+        node_pointer="#",
+        json_pointer="#",
+        keyword="",
+        reason=reason,
+        severity="error",
+        doc_url=doc_url,
+        confirmed_by_provider=lr.accepted,
+    )
+
+
 def cmd_lint(args: argparse.Namespace) -> int:
     providers = _parse_providers(args.provider)
     all_results: dict[str, dict] = {}
-    live_all: dict[str, dict[str, bool | None]] = {}
+    live_all: dict[str, dict[str, LiveResult]] = {}
     overall_fail = False
     for path in args.schemas:
         try:
@@ -82,57 +132,13 @@ def cmd_lint(args: argparse.Namespace) -> int:
             # Annotate each finding with its provider's live acceptance verdict.
             for prov, lr in live_results.items():
                 static_findings = results[prov]
-                had_static_error = has_errors(static_findings)
                 results[prov] = [
                     replace(f, confirmed_by_provider=lr.accepted) for f in static_findings
                 ]
-                # Fail-closed reporting parity: a provider that actively REJECTED
-                # the schema must surface as a first-class finding so the rejection
-                # appears in JSON and SARIF (not only the exit code). Otherwise a
-                # static-pass / live-reject run exits 1 while emitting an EMPTY
-                # SARIF run, which GitHub code-scanning treats as "all clear" and
-                # can clear stale alerts. Abstain (None) is not a rejection.
-                if lr.accepted is False:
-                    doc_url = ""
-                    if had_static_error:
-                        rule_id = f"{prov}-live-rejection"
-                        kind = "live-rejection"
-                        reason = (
-                            f"Live provider verification rejected the schema "
-                            f"({lr.client}): {lr.detail}"
-                        )
-                    else:
-                        # v0.5 AMBITIOUS: rule-pack DRIFT (static PASS + live REJECT)
-                        # The pack did not catch a constraint that live enforces;
-                        # signals pack drift vs provider docs (doc_url foundation).
-                        rule_id = f"{prov}-drift"
-                        kind = "drift"
-                        reason = (
-                            f"Rule-pack drift detected for {prov}: live verification "
-                            f"rejected the schema but static pack had no errors. "
-                            f"Pack may lag provider docs (client={lr.client}): {lr.detail}"
-                        )
-                        # use pure helper: first rules[].doc_url, never pack["doc"]
-                        try:
-                            pack = load_rule_pack(prov)
-                            doc_url = resolve_drift_doc_url(pack)  # from live
-                        except Exception:
-                            doc_url = ""
-                    results[prov].append(
-                        Finding(
-                            provider=prov,
-                            rule_id=rule_id,
-                            kind=kind,
-                            node_pointer="#",
-                            json_pointer="#",
-                            keyword="",
-                            reason=reason,
-                            severity="error",
-                            doc_url=doc_url,
-                            confirmed_by_provider=lr.accepted,
-                        )
-                    )
-            live_all[path] = {prov: lr.accepted for prov, lr in live_results.items()}
+                live_finding = _live_finding(lr, had_static_error=has_errors(static_findings))
+                if live_finding is not None:
+                    results[prov].append(live_finding)
+            live_all[path] = live_results
 
         all_results[path] = results
 
@@ -141,9 +147,11 @@ def cmd_lint(args: argparse.Namespace) -> int:
         else:
             failed = any(has_errors(findings) for findings in results.values())
         if live_verify:
-            # Fail-closed: a provider that actively REJECTED the schema fails CI,
-            # even if the static pass would not have. Abstain (None) does not.
-            failed = failed or any(v is False for v in live_all.get(path, {}).values())
+            # Fail-closed: a provider that REFUSED the schema or the request fails CI,
+            # even if the static pass would not have. Abstain and the mock do not.
+            failed = failed or any(
+                lr.accepted is False or lr.request_error for lr in live_all[path].values()
+            )
         overall_fail = overall_fail or failed
 
         if args.format == "human":
@@ -161,7 +169,7 @@ def cmd_lint(args: argparse.Namespace) -> int:
     if args.format == "json":
         print(report.format_json_multi(all_results, live_all or None))
     elif args.format == "sarif":
-        print(report.format_sarif_multi(all_results))
+        print(report.format_sarif_multi(all_results, live_all or None))
     return 1 if overall_fail else 0
 
 
@@ -216,7 +224,7 @@ def cmd_demo(_args: argparse.Namespace) -> int:
     if first:
         print(
             f"VIOLATION_PATH={first.json_pointer} "
-            f"(keyword: {first.keyword} -> rejected by anthropic)"
+            f"(keyword: {first.keyword} -> breaks a published anthropic rule)"
         )
 
     fixed, rep = repair(DEMO_BAD_SCHEMA, "anthropic")
@@ -261,9 +269,10 @@ def build_parser() -> argparse.ArgumentParser:
         dest="live_verify",
         action="store_true",
         help=(
-            "opt-in: confirm the schema against each provider via a mockable client "
-            "(MOCK default: no network/key; real call only when the provider's API key "
-            "is in the env). Fails closed on a provider rejection."
+            "opt-in: send one request with the schema to each provider whose API key is "
+            "in the env (OpenAI, Anthropic, Gemini). Without a key a mock client says that "
+            "nothing was sent, and nothing is confirmed. Fails (exit 1) if the provider "
+            "refuses the schema or the request (HTTP 400)."
         ),
     )
     p_lint.set_defaults(func=cmd_lint)

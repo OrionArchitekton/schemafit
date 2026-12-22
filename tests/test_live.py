@@ -12,6 +12,7 @@ import pytest
 
 from schemafit import live
 from schemafit.cli import main
+from schemafit.linter import PROVIDERS
 from schemafit.live import (
     LiveResult,
     MockProviderClient,
@@ -45,25 +46,60 @@ def _write(tmp_path, obj):
     return str(p)
 
 
-# --- pure verdict-interpretation logic (covers the real client's decision) ----
+# --- what an HTTP status means, without a request -------------------------------
 
-def test_interpret_response_maps_status_to_tristate():
-    assert interpret_response(200) is True
-    assert interpret_response(201) is True
-    assert interpret_response(400, "invalid schema") is False
-    # auth / quota / server / transport -> abstain, never a false "rejected"
-    assert interpret_response(401) is None
-    assert interpret_response(403) is None
-    assert interpret_response(429) is None
-    assert interpret_response(500) is None
+@pytest.mark.parametrize(
+    ("status", "verdict"),
+    [
+        (200, "accepted"),
+        (201, "accepted"),
+        (400, "request_error"),  # the schema is refused only if the answer says so, see below
+        # auth / quota / server -> abstain, never a false "rejected"
+        (401, "abstained"),
+        (403, "abstained"),
+        (404, "abstained"),
+        (429, "abstained"),
+        (500, "abstained"),
+        (529, "abstained"),
+    ],
+)
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
+def test_interpret_response_by_status_alone(provider, status, verdict):
+    result = interpret_response(provider, status)
+    assert (result.verdict, result.client) == (verdict, provider)
+    assert result.accepted is (True if verdict == "accepted" else None)
 
 
-# --- mock client: deterministic, faithful to the static rule pack -------------
+@pytest.mark.parametrize("accepted", [True, False])
+def test_only_an_answer_from_a_provider_can_accept_or_refuse(accepted):
+    with pytest.raises(ValueError, match="mock"):
+        LiveResult("openai", accepted, "mock")
+    with pytest.raises(ValueError, match="request error"):
+        LiveResult("openai", accepted, "openai", request_error=True)
 
-def test_mock_client_accepts_clean_rejects_bad():
-    mc = MockProviderClient()
-    assert mc.verify(_GOOD, "anthropic").accepted is True
-    assert mc.verify(_BAD, "anthropic").accepted is False
+
+# --- no key: nothing is sent, so nothing is confirmed ---------------------------
+
+def _lint(tmp_path, capsys, schema, *args, provider="anthropic"):
+    """Run ``lint --live-verify --format json`` on one schema: (exit code, entry)."""
+    argv = ["lint", _write(tmp_path, schema), "--provider", provider, "--live-verify"]
+    rc = main([*argv, "--format", "json", *args])
+    (report,) = json.loads(capsys.readouterr().out).values()
+    return rc, report[provider]
+
+
+@pytest.mark.parametrize(("schema", "exit_code"), [(_GOOD, 0), (_BAD, 1)])
+def test_without_a_key_nothing_is_confirmed(tmp_path, capsys, schema, exit_code):
+    rc, entry = _lint(tmp_path, capsys, schema)
+    assert rc == exit_code  # the static errors decide
+    assert entry["confirmed_by_provider"] is None
+    assert all(f["confirmed_by_provider"] is None for f in entry["findings"])
+    assert {f["kind"] for f in entry["findings"]}.isdisjoint({"drift", "live-rejection"})
+    assert entry["live_verify"] == {
+        "client": "mock",
+        "verdict": "not_sent",
+        "detail": "no request was sent to anthropic: ANTHROPIC_API_KEY is not set",
+    }
 
 
 def test_get_client_is_mock_without_key_real_with_key(monkeypatch):
@@ -75,27 +111,54 @@ def test_get_client_is_mock_without_key_real_with_key(monkeypatch):
     assert isinstance(get_client("openai", allow_real=False), MockProviderClient)
 
 
-def test_verify_providers_returns_per_provider_mock_verdicts():
-    out = verify_providers(_BAD, ["openai", "anthropic", "gemini"], allow_real=False)
-    assert out["anthropic"].accepted is False  # no additionalProperties:false
-    assert out["anthropic"].client == "mock"
-    assert out["gemini"].accepted is True  # gemini treats these as warnings -> accepted
+def test_the_mock_gives_no_verdict_and_says_why():
+    out = verify_providers(_BAD, list(PROVIDERS))
+    assert {r.accepted for r in out.values()} == {None}
+    assert {r.verdict for r in out.values()} == {"not_sent"}
+    assert out["gemini"].detail == "no request was sent to gemini: GEMINI_API_KEY is not set"
+    for provider in ("mistral", "cohere"):  # a key would not help here
+        assert out[provider].detail == (
+            f"no request was sent to {provider}: schemafit has no live client for {provider}"
+        )
 
 
-def test_live_verify_makes_no_network_call_on_mock_path(monkeypatch, tmp_path, capsys):
+def test_a_key_that_is_switched_off_is_not_reported_as_missing(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "not-a-key")
+    result = verify_providers(_GOOD, ["openai"], allow_real=False)["openai"]
+    assert result.detail == "no request was sent to openai: real calls are switched off"
+
+
+@pytest.mark.parametrize(("schema", "exit_code"), [(_GOOD, 0), (_BAD, 1)])
+def test_without_a_key_the_terminal_says_that_nothing_was_sent(
+    monkeypatch, tmp_path, capsys, schema, exit_code
+):
     def _boom(*a, **k):  # any network call is a bug on the default path
         raise AssertionError("network call attempted on the mock path")
 
     monkeypatch.setattr(live.urllib.request, "urlopen", _boom)
-    rc = main(["lint", _write(tmp_path, _GOOD), "--provider", "openai", "--live-verify"])
-    assert rc == 0
-    assert "confirmed_by_provider=True" in capsys.readouterr().out
+    rc = main(["lint", _write(tmp_path, schema), "--provider", "openai", "--live-verify"])
+    assert rc == exit_code
+    assert (
+        "[openai] LIVE-VERIFY confirmed_by_provider=None client=mock "
+        "(no request was sent to openai: OPENAI_API_KEY is not set)"
+    ) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_static_warning_without_a_key_is_not_drift(tmp_path, capsys, strict):
+    """The mock used to refuse regex anchors in Cohere's name. Cohere never said that."""
+    schema = {**_GOOD, "properties": {"n": {"type": "string", "pattern": "^[a-z]+$"}}}
+    args = ["--strict"] if strict else []
+    rc, entry = _lint(tmp_path, capsys, schema, *args, provider="cohere")
+    assert rc == (1 if strict else 0)  # as without --live-verify
+    assert [f["rule_id"] for f in entry["findings"]] == ["cohere-pattern-anchors"]
+    assert entry["confirmed_by_provider"] is None
 
 
 # --- the real client, with a fake transport: no key, no network ----------------
 
-def _fake_provider(monkeypatch, status, body):
-    """Answer every request with ``status`` and record what was sent."""
+def _fake_provider(monkeypatch, status, body, provider="anthropic"):
+    """Answer every request to ``provider`` with ``status`` and record what was sent."""
     sent = []
 
     def urlopen(request, timeout):
@@ -106,7 +169,7 @@ def _fake_provider(monkeypatch, status, body):
         response.status = status
         return response
 
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-key")
+    monkeypatch.setenv(live.PROVIDER_KEY_ENV[provider], "not-a-key")
     monkeypatch.delenv("SCHEMAFIT_ANTHROPIC_MODEL", raising=False)
     monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
     return sent
@@ -134,32 +197,197 @@ def test_anthropic_probe_uses_the_model_from_the_environment(monkeypatch):
     assert json.loads(sent[0].data)["model"] == "some-other-model"
 
 
-@pytest.mark.parametrize(("status", "accepted"), [(400, False), (404, None), (429, None)])
-def test_anthropic_probe_reports_only_a_400_as_a_refusal(monkeypatch, status, accepted):
+def test_a_provider_that_accepts_the_schema_confirms_it(monkeypatch, tmp_path, capsys):
+    _fake_provider(monkeypatch, 200, b"{}")
+    rc, entry = _lint(tmp_path, capsys, _GOOD)
+    assert (rc, entry["confirmed_by_provider"], entry["findings"]) == (0, True, [])
+    assert entry["live_verify"] == {
+        "client": "anthropic", "verdict": "accepted", "detail": "HTTP 200"
+    }
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 500, 529])
+def test_an_answer_that_is_not_about_the_request_abstains(monkeypatch, tmp_path, capsys, status):
     body = json.dumps({"type": "error", "error": {"message": "why it failed"}}).encode()
     _fake_provider(monkeypatch, status, body)
-    result = verify_providers(_BAD, ["anthropic"])["anthropic"]
-    assert result.accepted is accepted
-    # A 400 can have another cause than the schema, so the message has to be shown.
-    assert result.detail == ("HTTP 400: why it failed" if status == 400 else f"HTTP {status}")
+    rc, entry = _lint(tmp_path, capsys, _GOOD)
+    assert (rc, entry["confirmed_by_provider"], entry["findings"]) == (0, None, [])
+    assert entry["live_verify"]["verdict"] == "abstained"
+    assert entry["live_verify"]["detail"] == f"HTTP {status}"
 
 
-# --- CLI integration: confirm-good, fail-closed-bad ---------------------------
+def test_a_network_error_abstains(monkeypatch, tmp_path, capsys):
+    def urlopen(request, timeout):
+        raise urllib.error.URLError("no route to host")
 
-def test_cli_live_verify_confirms_good_schema(tmp_path, capsys):
-    rc = main(["lint", _write(tmp_path, _GOOD), "--provider", "openai", "--live-verify"])
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-key")
+    monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
+    rc, entry = _lint(tmp_path, capsys, _GOOD)
+    assert (rc, entry["confirmed_by_provider"], entry["findings"]) == (0, None, [])
+    assert entry["live_verify"]["verdict"] == "abstained"
+
+
+# --- a 400 is about the schema only if the answer says so -----------------------
+
+def _google(*violations, reason=None):
+    details = [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}]
+    if violations:
+        fields = [{"field": field, "description": "why"} for field in violations]
+        bad_request = "type.googleapis.com/google.rpc.BadRequest"
+        details = [{"@type": bad_request, "fieldViolations": fields}]
+    error = {"code": 400, "status": "INVALID_ARGUMENT", "message": "why it failed"}
+    return {"error": {**error, "details": details}}
+
+
+def _openai(message="why it failed", **fields):
+    return {"error": {"type": "invalid_request_error", "message": message, **fields}}
+
+
+_SCHEMA_REFUSED = [
+    ("openai", _openai(code="invalid_json_schema", param="response_format")),
+    ("gemini", _google("generation_config.response_json_schema.properties[0].value")),
+    ("gemini", _google("generationConfig.responseJsonSchema.items")),
+    ("gemini", _google("contents", "generation_config.response_json_schema[0]")),
+]
+
+
+@pytest.mark.parametrize(("provider", "body"), _SCHEMA_REFUSED)
+def test_a_400_that_names_the_schema_is_a_refusal(monkeypatch, tmp_path, capsys, provider, body):
+    _fake_provider(monkeypatch, 400, json.dumps(body).encode(), provider)
+    rc, entry = _lint(tmp_path, capsys, _GOOD, provider=provider)
+    assert (rc, entry["confirmed_by_provider"]) == (1, False)
+    assert entry["live_verify"]["verdict"] == "rejected"
+    (finding,) = entry["findings"]
+    assert (finding["rule_id"], finding["kind"]) == (f"{provider}-drift", "drift")
+    assert finding["confirmed_by_provider"] is False
+    assert "HTTP 400: why it failed" in finding["reason"]
+
+
+def test_a_refusal_the_static_check_saw_coming_is_not_drift(monkeypatch, tmp_path, capsys):
+    provider, body = _SCHEMA_REFUSED[0]
+    _fake_provider(monkeypatch, 400, json.dumps(body).encode(), provider)
+    rc, entry = _lint(tmp_path, capsys, _BAD, provider=provider)
+    assert (rc, entry["confirmed_by_provider"]) == (1, False)
+    assert all(f["confirmed_by_provider"] is False for f in entry["findings"])
+    ids = [f["rule_id"] for f in entry["findings"]]
+    assert "openai-live-rejection" in ids
+    assert "openai-drift" not in ids
+
+
+_REQUEST_ERRORS = [
+    ("anthropic", _openai("Invalid max_tokens"), "Invalid max_tokens"),
+    # Anthropic has no field or code for a refused schema and says not to match on the text.
+    ("anthropic", _openai("tools.0.custom.input_schema: no"), "tools.0.custom.input_schema: no"),
+    ("anthropic", _openai(code="invalid_json_schema"), "why it failed"),  # OpenAI's code
+    ("openai", _openai(), "why it failed"),
+    ("openai", _openai(code="unsupported_parameter", param="max_tokens"), "why it failed"),
+    # A model without structured outputs refuses the parameter, whatever the schema is.
+    ("openai", _openai(code=None, param="response_format"), "why it failed"),
+    ("openai", _openai("code invalid_json_schema"), "code invalid_json_schema"),
+    ("openai", _openai(code=["invalid_json_schema"]), "why it failed"),
+    ("openai", {"error": "just text"}, "just text"),
+    ("openai", {"message": "outside"}, "outside"),
+    ("openai", {"error": {"message": 5}}, '{"error": {"message": 5}}'),
+    ("gemini", _google(reason="API_KEY_INVALID"), "why it failed"),
+    ("gemini", _google("generation_config"), "why it failed"),  # an unknown field in it
+    # The field itself: also what a model without JSON Schema support could answer.
+    ("gemini", _google("generation_config.response_json_schema"), "why it failed"),
+    ("gemini", _google("generation_config.response_json_schema_x.y"), "why it failed"),
+    ("gemini", _google("contents[0].parts"), "why it failed"),
+    ("gemini", {"error": {"message": "m", "details": [None, 5, {"fieldViolations": 5}]}}, "m"),
+    ("gemini", {"error": {"message": "m", "details": {"fieldViolations": [{}]}}}, "m"),
+    ("gemini", {"error": {"message": "m", "details": [{"fieldViolations": [5, {}]}]}}, "m"),
+]
+
+
+def _assert_request_error(rc, entry, provider, message):
+    assert (rc, entry["confirmed_by_provider"]) == (1, None)
+    assert entry["live_verify"]["verdict"] == "request_error"
+    assert entry["live_verify"]["detail"] == f"HTTP 400: {message}"
+    (finding,) = entry["findings"]
+    assert (finding["rule_id"], finding["kind"]) == (f"{provider}-request-error", "request-error")
+    assert finding["confirmed_by_provider"] is None
+    assert finding["reason"].endswith(f"HTTP 400: {message}")
+
+
+@pytest.mark.parametrize(("provider", "body", "message"), _REQUEST_ERRORS)
+def test_any_other_400_is_a_request_error(monkeypatch, tmp_path, capsys, provider, body, message):
+    _fake_provider(monkeypatch, 400, json.dumps(body).encode(), provider)
+    rc, entry = _lint(tmp_path, capsys, _GOOD, provider=provider)
+    _assert_request_error(rc, entry, provider, message)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (b"", "the answer has no message"),
+        (b" \n", "the answer has no message"),
+        (b"<html>\n  Bad Request</html>", "<html> Bad Request</html>"),
+        (b"\xff\xfe", "\ufffd\ufffd"),
+        (b"null", "null"),
+        (b"[]", "[]"),
+        (b'"text"', '"text"'),
+        pytest.param(b"x" * 500, "x" * 200, id="long"),
+        pytest.param(b"[" * 100_000, "[" * 200, id="deep"),
+    ],
+)
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
+def test_a_400_without_a_readable_error_is_a_request_error(
+    monkeypatch, tmp_path, capsys, provider, body, message
+):
+    _fake_provider(monkeypatch, 400, body, provider)
+    rc, entry = _lint(tmp_path, capsys, _GOOD, provider=provider)
+    _assert_request_error(rc, entry, provider, message)
+
+
+def test_a_request_error_leaves_the_static_findings_alone(monkeypatch, tmp_path, capsys):
+    _fake_provider(monkeypatch, 400, json.dumps(_openai("Invalid max_tokens")).encode())
+    rc, entry = _lint(tmp_path, capsys, _BAD)
+    assert rc == 1
+    assert {f["confirmed_by_provider"] for f in entry["findings"]} == {None}
+    ids = {f["rule_id"] for f in entry["findings"]}
+    assert {"anthropic-additional-properties-false", "anthropic-request-error"} <= ids
+
+
+def test_a_request_error_is_visible_in_the_terminal(monkeypatch, tmp_path, capsys):
+    _fake_provider(monkeypatch, 400, json.dumps(_openai("Invalid max_tokens")).encode())
+    rc = main(["lint", _write(tmp_path, _GOOD), "--provider", "anthropic", "--live-verify"])
     out = capsys.readouterr().out
-    assert rc == 0
-    assert "LIVE-VERIFY confirmed_by_provider=True" in out
-    assert "client=mock" in out
+    assert rc == 1
+    assert "(anthropic-request-error)" in out
+    assert "confirmed_by_provider=None client=anthropic (HTTP 400: Invalid max_tokens)" in out
+    assert "drift" not in out.lower()
 
 
-def test_cli_live_verify_fails_closed_on_mock_rejection(tmp_path, capsys):
-    rc = main(["lint", _write(tmp_path, _BAD), "--provider", "anthropic", "--live-verify"])
-    out = capsys.readouterr().out
-    assert rc == 1  # fail-closed
-    assert "confirmed_by_provider=False" in out
+def test_each_schema_and_provider_keeps_its_own_verdict(monkeypatch, tmp_path, capsys):
+    """One key is set: that provider answers, the others stay with the mock."""
+    answers = iter([(200, {}), (400, _openai("Invalid max_tokens"))])
 
+    def _answer(self, schema):
+        status, body = next(answers)
+        return status, json.dumps(body)
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-key")
+    monkeypatch.setattr(RealHTTPClient, "_request", _answer)
+    paths = [str(tmp_path / name) for name in ("a.json", "b.json")]
+    for path in paths:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(_GOOD, fh)
+    argv = ["lint", *paths, "--provider", "openai,anthropic,cohere", "--live-verify"]
+    rc = main([*argv, "--format", "json"])
+    report = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    verdicts = {
+        path.rsplit("/", 1)[1]: {p: entry["live_verify"]["verdict"] for p, entry in entries.items()}
+        for path, entries in report.items()
+    }
+    assert verdicts == {
+        "a.json": {"openai": "not_sent", "anthropic": "accepted", "cohere": "not_sent"},
+        "b.json": {"openai": "not_sent", "anthropic": "request_error", "cohere": "not_sent"},
+    }
+
+
+# --- CLI integration, with an injected answer ------------------------------------
 
 def test_cli_live_verify_fail_closed_even_when_static_passes(monkeypatch, tmp_path, capsys):
     # A schema that statically PASSES but the (injected) provider rejects must
@@ -188,17 +416,6 @@ def test_cli_live_verify_abstain_does_not_fail(monkeypatch, tmp_path, capsys):
     rc = main(["lint", _write(tmp_path, _GOOD), "--provider", "openai", "--live-verify"])
     assert rc == 0
     assert "confirmed_by_provider=None" in capsys.readouterr().out
-
-
-def test_live_verify_annotates_findings_in_json(tmp_path, capsys):
-    args = ["lint", _write(tmp_path, _BAD), "--provider", "anthropic", "--live-verify"]
-    rc = main([*args, "--format", "json"])
-    out = capsys.readouterr().out
-    assert rc == 1
-    payload = json.loads(out)
-    entry = next(iter(payload.values()))["anthropic"]
-    assert entry["confirmed_by_provider"] is False
-    assert all(f["confirmed_by_provider"] is False for f in entry["findings"])
 
 
 def test_live_only_rejection_surfaces_in_json(monkeypatch, tmp_path, capsys):
@@ -281,41 +498,20 @@ def test_no_live_verify_leaves_static_path_unchanged(tmp_path, capsys):
     assert "confirmed_by_provider" not in out
 
 
-# --- v0.5 drift detection (rule-pack drift via live on mock) -----------------
-
-def test_cli_drift_mock_bad_produces_drift_finding_and_nonzero_exit(tmp_path, capsys):
-    """Drift case: static-clean schema (for cohere) but mock live reveals violation.
-    (via live_modeled_rejects for anchored pattern in fixture).
-    The static pack only warns about anchors, so a live rejection is still drift.
-    Expect rule_id containing 'drift', FAIL, exit 1.
-    """
-    # use the committed drift fixture (relative path works from repo root under pytest)
-    rc = main(["lint", "fixtures/drift-mock-bad.json", "--provider", "cohere", "--live-verify"])
-    out = capsys.readouterr().out
-    assert rc == 1, f"expected nonzero for drift case, got {rc}; out={out[:300]}"
-    # must surface a drift finding (ruleId with 'drift')
-    assert "drift" in out.lower() or "cohere-drift" in out
-    assert "FAIL" in out
-    # ensure live verify line appears
-    assert "LIVE-VERIFY" in out or "confirmed_by_provider" in out
-
-
 # --- regression: --live-verify is opt-in; never auto-enabled by the runtime env -
 
 def test_docker_stdin_without_flag_stays_static(monkeypatch, capsys):
     """`--live-verify` is opt-in by contract. A Dockerized bare `lint -` (no flag)
     must keep the static default: no implicit /.dockerenv probe may turn live
     verification on and change exit-code/output semantics for stdin consumers.
-    The schema is static-clean for cohere but carries a real anchor, so if live were
-    wrongly auto-enabled it would synthesize a cohere-drift finding and exit 1.
     """
-    drift_schema = {
+    anchored = {
         "type": "object",
         "additionalProperties": False,
         "properties": {"id": {"type": "string", "pattern": "^[a-z]+$"}},
         "required": ["id"],
     }
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(drift_schema)))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(anchored)))
     # Simulate running inside a container: /.dockerenv "exists".
     real_exists = os.path.exists
     monkeypatch.setattr(
@@ -327,48 +523,3 @@ def test_docker_stdin_without_flag_stays_static(monkeypatch, capsys):
     assert "LIVE-VERIFY" not in out
     assert "drift" not in out.lower()
     assert "confirmed_by_provider" not in out
-
-
-# --- regression: modeled cohere caveat targets true anchors, not literal ^/$ -----
-
-@pytest.mark.parametrize("pat", [r"\^literal", r"\$literal", "[$]", "[^abc]", r"price\$[0-9]+"])
-def test_live_modeled_rejects_ignores_escaped_and_classed_caret_dollar(pat):
-    """Escaped (`\\^`, `\\$`) or character-class (`[$]`, `[^a]`) carets/dollars are
-    regex literals, not start/end anchors. The modeled cohere caveat must not
-    false-reject a static-clean schema that merely contains them."""
-    schema = {"type": "object", "properties": {"x": {"type": "string", "pattern": pat}}}
-    assert live.live_modeled_rejects(schema, "cohere") is False, f"{pat!r} wrongly rejected"
-
-
-@pytest.mark.parametrize("pat", ["^x", "x$", "^[a-z]+$", "(?=foo)", "(?!bar)"])
-def test_live_modeled_rejects_still_catches_true_anchors(pat):
-    """True anchors/lookarounds remain the modeled cohere caveat -> rejected."""
-    schema = {"type": "object", "properties": {"x": {"type": "string", "pattern": pat}}}
-    assert live.live_modeled_rejects(schema, "cohere") is True, f"{pat!r} should be rejected"
-
-
-@pytest.mark.parametrize(
-    "schema",
-    [
-        # `pattern` buried in a data/annotation value is NOT a schema constraint:
-        {"type": "object", "default": {"pattern": "^literal"}},
-        {"type": "string", "const": {"pattern": "^x$"}},
-        {"type": "string", "enum": [{"pattern": "^a"}, {"pattern": "b$"}]},
-        {"type": "object", "examples": [{"pattern": "^ex"}]},
-        {"x-meta": {"pattern": "^custom$"}},
-    ],
-)
-def test_live_modeled_rejects_ignores_pattern_in_data_positions(schema):
-    """Only a `pattern` *keyword* in a subschema position is a regex constraint.
-    A `pattern` string inside default/const/enum/examples/metadata is data, not a
-    schema rule, and must not synthesize a cohere-drift rejection."""
-    assert live.live_modeled_rejects(schema, "cohere") is False
-
-
-def test_live_modeled_rejects_catches_pattern_in_real_subschema_positions():
-    """A real `pattern` keyword (nested subschema / array items) is still rejected."""
-    nested = {
-        "type": "object",
-        "properties": {"items": {"type": "array", "items": {"pattern": "^[a-z]+$"}}},
-    }
-    assert live.live_modeled_rejects(nested, "cohere") is True

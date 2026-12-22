@@ -11,6 +11,35 @@ wrong. **Expect different results:** Anthropic now fails any schema with an
 object that does not set `additionalProperties: false`. Without `--strict`, Mistral
 now fails only a malformed `required`.
 
+**`--live-verify` behaves differently.** Without a key it no longer confirms or refuses
+anything, and a `400` that does not name the schema is no longer called a refusal of the
+schema.
+
+### Changed
+- **`--live-verify` without a key confirms nothing.** The mock used to repeat the static
+  check as `confirmed_by_provider: true` or `false`, and could report `*-live-rejection`
+  or `*-drift`, although no provider had been asked. Now the value is `null` in the entry
+  and in every finding, and the exit code is that of the static check. A Cohere schema with
+  a regex anchor used to exit 1 with `cohere-drift`; it now exits 0 with the static warning.
+- **JSON and SARIF say who was asked.** With `--live-verify`, each provider's entry in the
+  JSON output has a `live_verify` block with `client`, `verdict` and `detail`. SARIF has the
+  same per file and provider in the run's `properties.live_verify`. Without a key the client
+  is `mock` and the verdict `not_sent`.
+- **An HTTP 400 counts as a refusal of the schema only if the answer names the schema** in
+  a way the provider documents. Any other 400, such as `Invalid max_tokens`, is a new
+  finding, `<provider>-request-error`, with the provider's message, exit code 1 and
+  `confirmed_by_provider: null`. It used to be reported as `*-drift` or `*-live-rejection`.
+  Anthropic documents no such way, so there every 400 is a request error. The README has the
+  rule for each provider.
+- **`benchmarks/run.py` stops on an incomplete run.** It used to skip a file it could not
+  read, count it anyway and exit 0. Now it names every unreadable, repeated or incompletely
+  checked file, prints no totals and exits 1. A complete run prints the version it measured
+  and the number of distinct schemas and of completed provider results.
+- `schemafit demo` says "breaks a published anthropic rule" where it said "rejected by
+  anthropic". The demo asks no provider.
+- In Python, `schemafit.live.interpret_response` takes the provider and returns a
+  `LiveResult`, and `live_modeled_rejects` is gone.
+
 ### Fixed
 - **Anthropic: supported keywords are no longer errors, and `repair` no longer
   deletes them.** `pattern` is an error only for backreferences, lookarounds and
@@ -32,7 +61,7 @@ now fails only a malformed `required`.
   the limits these rules describe do not apply, and an accepted request proved
   little. The default model is now `claude-haiku-5-5`, because the earlier one is
   retired, and the request asks for API version `2026-10-21`, as in the docs for strict
-  tools. The README says what `--live-verify` proves and what it does not.
+  tools.
 - **`repair` keeps your key order.** It used to sort every key, and models write
   properties in schema order. Names added to `required` follow property order.
 - **`repair` makes a change only if it can show that something the schema accepts

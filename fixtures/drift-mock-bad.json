@@ -1,8 +1,0 @@
-{
-  "type": "object",
-  "additionalProperties": false,
-  "properties": {
-    "id": {"type": "string", "pattern": "^[a-z]+$"}
-  },
-  "required": ["id"]
-}

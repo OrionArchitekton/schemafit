@@ -47,8 +47,10 @@ Limits I know about: the rules are static, so they lag when a provider changes
 its docs. Gemini's rules are warnings only, because its schema support changed
 several times in the last year. The Mistral pack is thin because Mistral's docs
 don't list unsupported keywords. There is an opt-in `--live-verify` mode that
-sends a real probe when you have a key, and flags when a provider rejects
-something the static rules passed.
+sends one real request when you have a key. Without a key it sends nothing and
+says so. When a request fails, it blames the schema only if the provider's answer
+does. Anthropic's doesn't in a way a program can rely on, so there you read the
+message.
 
 I'd like to hear about provider rules I've missed or got wrong, especially for
 Bedrock and Vertex, which aren't covered yet.

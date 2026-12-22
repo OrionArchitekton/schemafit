@@ -140,6 +140,9 @@ def test_demo_command_proof(capsys):
     assert rc == 0
     assert "PROOF_OK" in out
     assert "MULTI:" in out
+    # The demo asks no provider, so it must not speak for one.
+    assert "rejected" not in out
+    assert "breaks a published anthropic rule" in out
 
 
 def test_deeply_nested_schema_exits_2_not_traceback(tmp_path):

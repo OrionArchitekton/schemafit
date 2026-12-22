@@ -561,6 +561,32 @@ def test_cohere_new_rules_warn_because_the_docs_do_not_say_what_happens():
     assert _sev(_obj(s={"type": "string", "pattern": "[a-z]+"}), "cohere") == {}
 
 
+@pytest.mark.parametrize("pattern", [r"\^literal", r"\$literal", "[$]", "[^abc]", r"price\$[0-9]+"])
+def test_cohere_does_not_take_a_literal_caret_or_dollar_for_an_anchor(pattern):
+    assert _sev(_obj(s={"type": "string", "pattern": pattern}), "cohere") == {}
+
+
+@pytest.mark.parametrize("pattern", ["^x", "x$", "^[a-z]+$", "(?=foo)", "(?!bar)"])
+def test_cohere_finds_every_anchor_and_lookaround(pattern):
+    schema = _obj(xs={"type": "array", "items": {"type": "string", "pattern": pattern}})
+    assert _sev(schema, "cohere") == {"cohere-pattern-anchors": "warning"}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"default": {"pattern": "^literal"}},
+        {"const": {"pattern": "^x$"}},
+        {"enum": [{"pattern": "^a"}, {"pattern": "b$"}]},
+        {"examples": [{"pattern": "^ex"}]},
+        {"x-meta": {"pattern": "^custom$"}},
+    ],
+)
+def test_cohere_ignores_a_pattern_that_is_data(extra):
+    """Only a ``pattern`` keyword of a schema is a regex. In a value it is plain data."""
+    assert _sev(_obj(s={"type": "object", "required": ["a"], **extra}), "cohere") == {}
+
+
 # --- Every pack ----------------------------------------------------------------
 
 @pytest.mark.parametrize("value", [True, False, None, 5, "name", {}, [["x"]], [{}], ["a", 1]])

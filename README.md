@@ -119,7 +119,7 @@ schemafit lint my-schema.json --provider anthropic --format json
 # SARIF 2.1.0 for GitHub code-scanning / the Security tab:
 schemafit lint my-schema.json --provider openai,anthropic --format sarif > schemafit.sarif
 
-# Confirm against the live provider (opt-in; MOCK unless a key is in the env):
+# Ask the provider itself (opt-in; without its key in the env, nothing is sent):
 schemafit lint my-schema.json --provider openai --live-verify
 
 # Also fail on warnings (e.g. Gemini $ref recursion risk):
@@ -207,25 +207,66 @@ empty `results` array, which clears stale alerts):
 
 ## Live verification (`--live-verify`, opt-in)
 
-With a key, `--live-verify` sends one small request that carries your schema to the
-provider, reports whether it was refused, and **fails closed** on a refusal. It is
-**opt-in and key-gated**:
+With a provider's key in the environment, `--live-verify` sends that provider one small
+request that carries your schema and reports what came back. Without a key it sends
+nothing, and says so.
 
-- **Default = MOCK**: with no provider key in the environment it uses a
-  deterministic, network-free client modeled on the static rule pack, so CI and
-  the Docker image run it with **no key and no network**.
-- **Real call**: only when the provider's key (`OPENAI_API_KEY`,
-  `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) is present in the environment. Real calls
-  use the standard library (no new dependency); the `[live]` extra is reserved for
-  optional provider SDKs. Mistral and Cohere have no real client, so they always use
-  the mock.
-- **Tri-state**: `confirmed_by_provider` is `true` (accepted), `false` (rejected
-  → exit 1), or `null` (abstained: no key / rate-limited / network error).
-  Abstaining is **not** a rejection and never fails CI.
+- **Real call**: only when the provider's key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+  `GEMINI_API_KEY`) is in the environment. Real calls use the standard library (no new
+  dependency); the `[live]` extra is reserved for optional provider SDKs.
+- **No key**: a mock client stands in. It asks nobody, so it confirms nothing and
+  refuses nothing, and the exit code is that of the static check. Mistral and Cohere have
+  no real client here, so they always get the mock.
 
-**What it proves.** With a key: that one request with your schema was, or was not,
-refused with a `400`, for one model, at that moment. The schema goes where the rules
-apply: a strict `json_schema` response format for OpenAI, a tool with
+| What happened | `verdict` | `confirmed_by_provider` | Exit code |
+|---|---|---|---|
+| The provider accepted the request | `accepted` | `true` | that of the static check |
+| The provider refused the schema | `rejected` | `false` | 1 |
+| The provider refused the request (`400`), and its answer does not name the schema as the cause | `request_error` | `null` | 1 |
+| No answer about the request: auth, quota, server or network error | `abstained` | `null` | that of the static check |
+| No key, or no real client for this provider: nothing was sent | `not_sent` | `null` | that of the static check |
+
+Each provider's entry in the JSON output says who was asked:
+
+```json
+"confirmed_by_provider": null,
+"live_verify": {
+  "client": "mock",
+  "detail": "no request was sent to openai: OPENAI_API_KEY is not set",
+  "verdict": "not_sent"
+}
+```
+
+SARIF has the same block per file and provider in the run's `properties.live_verify`, and
+the terminal prints a `LIVE-VERIFY` line. `confirmed_by_provider` is about the whole
+schema. On a finding it repeats that value and does not confirm that one rule.
+
+A refusal is also a finding: `<provider>-live-rejection`, or `<provider>-drift` if the
+static check had found no error. A request error is the finding `<provider>-request-error`
+with the provider's message.
+
+**When a `400` counts as a refusal of the schema.** Only if the answer says so in a way
+the provider documents. In doubt it is a request error, so read the message.
+
+- **OpenAI**: the error code is `invalid_json_schema`, as in the
+  [structured outputs guide](https://developers.openai.com/api/docs/guides/structured-outputs).
+  The guide shows it for the Responses API; the request here uses Chat Completions. If the
+  code is missing there, you get a request error. The type `invalid_request_error`
+  [does not identify the cause](https://developers.openai.com/api/docs/guides/error-codes).
+- **Gemini**: the error details name a field inside the schema, in Google's standard
+  [`BadRequest`](https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto)
+  format. Gemini's own pages do not say how to recognize a refused schema, and
+  [an invalid API key](https://aistudio.google.com/docs/api-errors?generate-content=true)
+  gets the same `400 INVALID_ARGUMENT`.
+- **Anthropic**: never. Its docs give no way for a program to tell a refused schema from
+  another bad request or a [spend limit](https://platform.claude.com/docs/en/api/errors),
+  and the [API reference](https://platform.claude.com/docs/en/api/$shared) says not to
+  match on the message. So for Anthropic every `400` is a request error, and
+  `confirmed_by_provider` is never `false`.
+
+**What an accepted request proves.** That one request with your schema was accepted, for
+one model, at that moment. The schema goes where the rules apply: a strict `json_schema`
+response format for OpenAI, a tool with
 [`strict: true`](https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use)
 for Anthropic, `responseJsonSchema` for Gemini.
 
@@ -234,11 +275,7 @@ for Anthropic, `responseJsonSchema` for Gemini.
 - That the provider enforces every keyword. Some are accepted and then ignored.
 - That another model agrees. Set `SCHEMAFIT_OPENAI_MODEL`,
   `SCHEMAFIT_ANTHROPIC_MODEL` or `SCHEMAFIT_GEMINI_MODEL` to the model you use.
-- That the output will be right. Only the status of the request is read.
-- That a `400` is about the schema. It can have another cause, such as a
-  [spend limit](https://platform.claude.com/docs/en/api/errors), so read the message.
-- Anything about the provider when the output says `client=mock`. The mock repeats
-  the static rules.
+- That the output will be right. Only the answer to the request is read, not the output.
 
 > Never commit an API key. The real path reads keys only from the environment and
 > never echoes their value. Leave `--live-verify` out of default CI.
@@ -266,7 +303,7 @@ are not part of JSON Schema; only `nullable` is checked.
 | code | meaning |
 |---|---|
 | `0` | no errors (warnings allowed unless `--strict`) |
-| `1` | at least one error (CI fail) |
+| `1` | at least one error (CI fail); with `--live-verify` also a `400` from the provider |
 | `2` | bad input (unreadable / invalid JSON) |
 
 ## Scope and roadmap
@@ -277,7 +314,7 @@ reporters, an opt-in **`--live-verify`** confirmation mode, Docker image,
 GitHub Action, pre-commit hook.
 
 Shipped in **v0.2**: SARIF output for GitHub code-scanning; the `--live-verify`
-opt-in live-confirmation mode (MOCK by default, key-gated real calls, fail-closed).
+opt-in mode (key-gated real calls, fail-closed; without a key nothing is sent).
 
 Shipped in **v0.3**: the **Mistral** and **Cohere** provider rule packs (provider
 matrix 3 → 5), both static, network-free, and core-dependency-free.
@@ -286,11 +323,10 @@ Shipped in **v0.4**: Cohere structural rules (top-level must be object + every
 object ≥1 `required` field) via two new `apply_rule` kinds; primary-sourced,
 static, no net, core-deps unchanged.
 
-Shipped in **v0.5**: automatic rule-pack **drift detection** on the
-`--live-verify` path (mock-default/hermetic): static pass + live reject emits
-`*-drift` finding (reuses Finding/report/SARIF + doc_url foundation). Proofs
-include `schemafit lint fixtures/drift-mock-bad.json --provider cohere --live-verify`
-(exit 1 + `cohere-drift`).
+Shipped in **v0.5**: rule-pack **drift detection** on the `--live-verify` path. If a
+provider refuses a schema that the static check passed, the output has a `*-drift`
+finding. Until 0.6.0 the mock could produce one without asking any provider. Since 0.6.0
+it takes a real answer from OpenAI or Gemini that names the schema.
 
 Deferred (vNext): Bedrock/Vertex packs; a `pydantic` source-model auto-fix mode;
 and an npm/`ajv` + Zod port.

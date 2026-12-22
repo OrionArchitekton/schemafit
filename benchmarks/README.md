@@ -38,6 +38,11 @@ pip install schemafit
 python benchmarks/run.py path/to/schemas/
 ```
 
+The script prints totals only for a complete run. If a file cannot be read, a provider
+result is missing, or two files hold the same schema, it names the files and exits 1. For
+the 50 schemas a complete run says `schemas: 50 distinct` and `provider results: 250
+completed`.
+
 Each schema is linted with one command — static, offline, no provider calls:
 
 ```bash
