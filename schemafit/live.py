@@ -48,6 +48,8 @@ PROVIDER_KEY_ENV: dict[str, str] = {
 
 
 MOCK = "mock"  # the client name when no request is sent
+# How Google's JSON names the one kind of error detail that lists refused request fields.
+_BAD_REQUEST = "type.googleapis.com/google.rpc.BadRequest"
 
 
 @dataclass(frozen=True)
@@ -153,11 +155,17 @@ def names_the_schema(provider: str, error: dict) -> bool:
 
 
 def _violated_fields(error: dict) -> list[str]:
-    """The request fields a Google error names, whatever shape the details have."""
+    """The request fields a Google error names, whatever shape the details have.
+
+    ``@type`` says what a detail is, and only a ``google.rpc.BadRequest`` has documented
+    ``fieldViolations``.
+    """
     details = error.get("details")
     found = []
     for detail in details if isinstance(details, list) else []:
-        violations = detail.get("fieldViolations") if isinstance(detail, dict) else None
+        if not isinstance(detail, dict) or detail.get("@type") != _BAD_REQUEST:
+            continue
+        violations = detail.get("fieldViolations")
         for violation in violations if isinstance(violations, list) else []:
             field = violation.get("field") if isinstance(violation, dict) else None
             if isinstance(field, str):
@@ -289,7 +297,11 @@ class RealHTTPClient(ProviderClient):
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
                 return resp.status, resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read().decode("utf-8", "replace")
+            # The status is known by now. It stays the answer if the body gets lost.
+            try:
+                return exc.code, exc.read().decode("utf-8", "replace")
+            except Exception as lost:
+                return exc.code, f"the answer could not be read ({type(lost).__name__})"
 
     def verify(self, schema: object, provider: str) -> LiveResult:  # pragma: no cover - network
         try:

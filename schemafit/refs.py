@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from urllib.parse import unquote
 
 DEFS_KEYS = ("$defs", "definitions")
@@ -98,6 +98,47 @@ def follow_root_ref(nodes: list[tuple[str, dict, frozenset[str]]]) -> dict | Non
     return node
 
 
+def _around(pointer: str) -> Iterator[str]:
+    """``pointer`` and every place it is in, up to the root."""
+    while pointer:
+        yield pointer
+        pointer = pointer.rpartition("/")[0]
+
+
+def _groups(leads_to: dict[str, list[str]]) -> dict[str, str]:
+    """A name for the group of each place: places that lead to each other share one.
+
+    These are the strongly connected components, by Kosaraju's algorithm. Time and memory
+    grow with the number of places and references, and it does not recurse.
+    """
+    order: list[str] = []  # each place after all that it leads to, loops aside
+    seen: set[str] = set()
+    for start in leads_to:
+        todo = [(start, False)]
+        while todo:
+            place, finished = todo.pop()
+            if finished:
+                order.append(place)
+            elif place not in seen:
+                seen.add(place)
+                todo.append((place, True))
+                todo += [(target, False) for target in leads_to[place]]
+
+    led_from: dict[str, list[str]] = {place: [] for place in leads_to}
+    for place, targets in leads_to.items():
+        for target in targets:
+            led_from[target].append(place)
+    group: dict[str, str] = {}
+    for start in reversed(order):
+        waiting = [start]
+        while waiting:
+            place = waiting.pop()
+            if place not in group:
+                group[place] = start
+                waiting += led_from[place]
+    return group
+
+
 def recursive_refs(
     nodes: list[tuple[str, dict, frozenset[str]]],
     applies: Callable[[str, str], bool] = uses,
@@ -105,7 +146,8 @@ def recursive_refs(
     """Return ``(node_pointer, through_defs)`` for each ``$ref`` that closes a loop.
 
     A reference that merely leads *to* a recursive schema is not reported. With
-    ``applies=in_place`` only loops that never reach a smaller value count.
+    ``applies=in_place`` only loops that never reach a smaller value count. ``applies``
+    is asked only about a place and the places it is in.
     """
     anchors = anchors_of(nodes)
     refs: list[tuple[str, str]] = []
@@ -114,21 +156,20 @@ def recursive_refs(
         if target is not None:
             refs.append((pointer, target))
 
-    targets = {target for _pointer, target in refs}
-    leads_to = {t: {nxt for pointer, nxt in refs if applies(t, pointer)} for t in targets}
+    leads_to: dict[str, list[str]] = {target: [] for _pointer, target in refs}
+    # Per reference, the targets that apply it when they are applied themselves.
+    applied_by = [
+        [place for place in _around(pointer) if place in leads_to and applies(place, pointer)]
+        for pointer, _target in refs
+    ]
+    for places, (_pointer, target) in zip(applied_by, refs, strict=True):
+        for place in places:
+            leads_to[place].append(target)
 
-    reachable: dict[str, set[str]] = {}
-    for start in targets:
-        seen, todo = {start}, [start]
-        while todo:
-            for nxt in leads_to[todo.pop()] - seen:
-                seen.add(nxt)
-                todo.append(nxt)
-        reachable[start] = seen
-
+    # Such a target leads to where the reference leads. If that leads back, it is a loop.
+    group = _groups(leads_to)
     return [
         (pointer, _in_defs(pointer) or _in_defs(target))
-        for pointer, target in refs
-        if any(applies(t, pointer) for t in reachable[target])
+        for places, (pointer, target) in zip(applied_by, refs, strict=True)
+        if any(group[place] == group[target] for place in places)
     ]
-

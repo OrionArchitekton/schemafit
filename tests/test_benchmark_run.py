@@ -113,6 +113,25 @@ def _without(change):
     return answer
 
 
+_FINDING = {"severity": "error", "keyword": "minLength", "rule_id": "r", "json_pointer": "#"}
+
+
+@pytest.mark.parametrize(
+    "findings",
+    [
+        None, {}, "", 0, False, {"0": _FINDING}, "minLength", [None], [_FINDING, "minLength"], [{}],
+        [{**_FINDING, "severity": "bad"}], [{**_FINDING, "severity": None}],
+        [{**_FINDING, "keyword": ["minLength"]}],
+        [{key: value for key, value in _FINDING.items() if key != "keyword"}],
+    ],
+    ids=json.dumps,
+)  # fmt: skip
+def test_findings_that_are_not_a_list_of_findings_stop_the_run(bench, findings):
+    files = {"one.json": json.dumps(_GOOD), "two.json": json.dumps(_BAD)}
+    answer = _without(lambda entry: entry["gemini"].update(findings=findings))
+    _assert_stopped(bench(files, answer), "two.json")
+
+
 @pytest.mark.parametrize(
     "answer",
     [

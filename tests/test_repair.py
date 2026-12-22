@@ -70,6 +70,27 @@ def test_repair_flags_unfixable_as_manual():
     assert rep["manual_required"], "oneOf-in-array-items must be surfaced as manual"
 
 
+@pytest.mark.parametrize("whole", [True, False])
+@pytest.mark.parametrize(("provider", "rule"), [
+    ("openai", "openai-root-must-be-object"), ("cohere", "cohere-root-must-be-object"),
+])
+def test_repair_reports_true_and_false_as_the_whole_schema(tmp_path, capsys, whole, provider, rule):
+    assert [f.rule_id for f in lint(whole, provider)] == [rule]
+    fixed, report = repair(whole, provider)
+    assert fixed is whole
+    assert report["manual_required"] == [f"{rule} @ #"]
+    path = tmp_path / "schema.json"
+    path.write_text(json.dumps(whole), encoding="utf-8")
+    assert main(["repair", str(path), "--provider", provider]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out) is whole
+    assert err == (
+        "repair: auto_fixed=0 lossy=0 manual_required=1\n"
+        f"  MANUAL {rule} @ #: there is no automatic fix for this rule. Next: put this schema in "
+        "a property of a root object, then run repair again\n"
+    )
+
+
 def test_repair_keeps_the_input_key_order(tmp_path, capsys):
     # Both OpenAI and Anthropic write properties in the order the schema lists them.
     schema = {

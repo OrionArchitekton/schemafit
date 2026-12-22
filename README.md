@@ -149,8 +149,8 @@ place alone and lists it as `MANUAL`, with what you can do about it.
 
 There is no search and no time limit in that decision, but some things always count as
 undecided, even if a value exists: a `pattern`, two or more items with `uniqueItems`, an
-integer when neither 0 nor a whole number next to a bound fits, several schemas for the
-same value, and a property with a keyword `repair` does not know, such as your own
+integer when neither 0 nor a whole number next to a bound fits or when it is written like
+`1.0`, several schemas for the same value, and a property with a keyword `repair` does not know, such as your own
 `x-...`.
 
 If any `$ref` leads to a place `repair` does not read, such as `components` or another
@@ -160,7 +160,10 @@ draft-04, an `id`), which can change where they lead.
 
 `repair` reads every schema as JSON Schema draft 2020-12. If `$schema` names an older
 draft, it works out no example from `prefixItems` or a list in `items`, because older
-drafts read those differently, and leaves the property for you.
+drafts read those differently, and leaves the property for you. If a part has a `$schema`
+of its own that names another draft than the root, `repair` leaves that part and
+everything it uses as they are, and also a property outside it that needs an example from
+it. Where `$schema` names draft-03, it changes nothing in the whole schema.
 
 ## Use in CI
 
@@ -222,7 +225,7 @@ nothing, and says so.
 |---|---|---|---|
 | The provider accepted the request | `accepted` | `true` | that of the static check |
 | The provider refused the schema | `rejected` | `false` | 1 |
-| The provider refused the request (`400`), and its answer does not name the schema as the cause | `request_error` | `null` | 1 |
+| The provider refused the request (`400`), and its answer does not name the schema as the cause or could not be read | `request_error` | `null` | 1 |
 | No answer about the request: auth, quota, server or network error | `abstained` | `null` | that of the static check |
 | No key, or no real client for this provider: nothing was sent | `not_sent` | `null` | that of the static check |
 

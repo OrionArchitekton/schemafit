@@ -29,6 +29,7 @@ schema.
   a way the provider documents. Any other 400, such as `Invalid max_tokens`, is a new
   finding, `<provider>-request-error`, with the provider's message, exit code 1 and
   `confirmed_by_provider: null`. It used to be reported as `*-drift` or `*-live-rejection`.
+  That includes a 400 whose text gets lost on the way, which used to exit 0.
   Anthropic documents no such way, so there every 400 is a request error. The README has the
   rule for each provider.
 - **`benchmarks/run.py` stops on an incomplete run.** It used to skip a file it could not
@@ -74,6 +75,15 @@ schema.
   `repair` does not read, such as `components`, it changes nothing. `repair` keeps at
   least one value that fits today; it does not promise that every value that fits today
   still fits.
+- **`repair` leaves a part in another draft alone.** If a part has a `$schema` of its own
+  that names another draft than the root, that part, what it uses, and a property that
+  needs an example from it are left for you. `repair` used to read the part as draft
+  2020-12 and could require a property that cannot have a value. If draft-03 is named
+  anywhere, it changes nothing.
+- **`repair` reports `true` or `false` as the whole schema** as a place left for you, for
+  OpenAI and Cohere. `lint` had an error there, and `repair` said `manual_required=0`.
+- **Schemas with thousands of definitions no longer run out of memory.** The search for
+  reference loops needed 400 MB for a chain of 4,000 definitions, and now needs 2 MB.
 - **`repair` goes on until it finds nothing more to fix**, so a second run changes
   nothing, unless the first one dropped a constraint: then a property it left as
   impossible can have become possible.

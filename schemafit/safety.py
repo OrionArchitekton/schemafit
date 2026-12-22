@@ -24,7 +24,9 @@ a ``pattern``, two or more items with ``uniqueItems``, an integer when neither 0
 whole number next to a bound fits, and keywords this module does not know.
 
 Every schema is read as draft 2020-12. If ``$schema`` names an older one, no example is
-worked out from array keywords that it reads differently.
+worked out from array keywords that it reads differently. A part whose own ``$schema``
+names another draft than the root is not read at all: it is left as it is, with
+everything it uses, and has no example. Where draft-03 is named, nothing is changed.
 
 The last two kinds of change need the object to be the only description of its value, because
 another schema may ask for exactly what this one no longer allows.
@@ -98,21 +100,26 @@ _CHECKED = {
     "items", "prefixItems", "minItems", "maxItems", "uniqueItems",
     "properties", "required", "additionalProperties", "minProperties", "maxProperties",
 }  # fmt: skip
-_OLDER_DRAFT = re.compile(r"draft-0\d|draft/2019-09")
+_DRAFT = re.compile(r"draft-0\d|draft/\d{4}-\d\d")
+_THIS_DRAFT = "draft/2020-12"
 # Where a restriction comes from: the keyword, and the pointer of the schema that has it.
 _Origin = tuple[str, str]
 _TYPES = frozenset({"null", "boolean", "integer", "number", "string", "array", "object"})
 
 
 def _type_of(value: object) -> str:
-    """The JSON type of a value. A number without a fraction is an ``integer``."""
+    """The JSON type of a value. ``1.0`` is a ``number``: not an integer in draft-04."""
     if value is None:
         return "null"
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, int | float):
-        return "integer" if value == value // 1 else "number"
-    return {str: "string", list: "array"}.get(type(value), "object")
+    names = {bool: "boolean", int: "integer", float: "number", str: "string", list: "array"}
+    return names.get(type(value), "object")
+
+
+def _draft_of(node: dict) -> str:
+    """The draft that ``$schema`` names. Without one, repair reads draft 2020-12."""
+    name = str(node.get("$schema", _THIS_DRAFT))
+    known = _DRAFT.search(name)
+    return known.group() if known else name
 
 
 def _constants(node: dict) -> list:
@@ -182,8 +189,14 @@ class Safety:
     def __init__(self, root: object, before: Safety | None = None) -> None:
         nodes = list(walk(root))
         self._nodes = {pointer: node for pointer, node, _ctx in nodes}
-        draft = str(self._nodes.get("#", {}).get("$schema"))
-        self._older_draft = bool(_OLDER_DRAFT.search(draft))
+        # Where a ``$schema`` counts: it is for that part of the document and all below it.
+        drafts = {"#": _THIS_DRAFT} | {
+            pointer: _draft_of(node)
+            for pointer, node in self._nodes.items()
+            if "$schema" in node
+        }
+        root_draft = drafts["#"]
+        self._older_draft = bool(_DRAFT.fullmatch(root_draft)) and root_draft != _THIS_DRAFT
         anchors = anchors_of(nodes)
         self._targets: dict[str, str] = {}
         # Set if a reference leads to a place ``walk`` does not read. What stands there
@@ -204,17 +217,36 @@ class Safety:
                 )
         # A nested ``$id`` changes what the references below it are relative to.
         # Up to draft-04 it is called ``id``. Later that is a name like any other.
+        old_ids = not {"draft-03", "draft-04"}.isdisjoint(drafts.values())
         for pointer, node in self._nodes.items():
-            for key in ("$id", "id") if re.search("draft-0[34]", draft) else ("$id",):
+            for key in ("$id", "id") if old_ids else ("$id",):
                 if key in node and pointer != "#" and self._targets:
                     self._unread = _next(
                         f"repair changed nothing in this schema, because {key!r} at {pointer} "
                         "can change where references lead",
                         f"take {key!r} out",
                     )
+        for pointer, draft in drafts.items():
+            if draft == "draft-03":
+                self._unread = _next(
+                    f"repair changed nothing in this schema, because '$schema' at {pointer} names "
+                    "draft-03, which has keywords that repair does not read, such as 'disallow'",
+                    "write the schema for a newer draft and name that one",
+                )
         if self._unread:
             return
 
+        # Parts in another draft than the root, and what they use. No other draft is
+        # followed there: nothing in them is changed or shown to have an example.
+        self._other_draft = self._reached_from(
+            {
+                pointer: ("$schema", part)
+                for part, draft in drafts.items()
+                if draft != root_draft
+                for pointer in self._nodes
+                if inside(part, pointer)
+            }
+        )
         self._inverted = self._reached_from(
             {
                 f"{pointer}/{key}": (key, pointer)
@@ -270,6 +302,8 @@ class Safety:
             return _next("there is no automatic fix for this rule", step)
         if self._unread:
             return self._unread
+        if pointer in self._other_draft:
+            return self._why_other_draft(pointer)
         if pointer in self._inverted:
             key, at = self._inverted[pointer]
             harm = _INVERTING[key][strategy != "strip"]
@@ -301,6 +335,17 @@ class Safety:
         name = unescape(finding.json_pointer.rpartition("/")[2])
         return self._why_not_require(pointer, node, name, names, properties)
 
+    def _why_other_draft(self, *starts: str) -> str | None:
+        """The part in another draft that something at ``starts`` belongs to or uses."""
+        for pointer in self._reached_from(dict.fromkeys(starts, ("", ""))):
+            if pointer in self._other_draft:
+                return _next(
+                    f"the part at {self._other_draft[pointer][1]} names a draft of its own in "
+                    "'$schema', and repair reads the whole schema in one draft",
+                    "write that part for the draft of the whole schema and take its '$schema' out",
+                )
+        return None
+
     def _why_not_close(
         self, pointer: str, node: dict, names: list[str], properties: dict
     ) -> str | None:
@@ -319,7 +364,8 @@ class Safety:
             )
             least = node["minProperties"]
             if type(least) is not int or least > sure:
-                return _next(
+                places = [f"{pointer}/properties/{escape(name)}" for name in properties]
+                return self._why_other_draft(*places) or _next(
                     f"'minProperties' is {least!r}, and only {sure} of the listed properties "
                     "can be shown to have a value",
                     "list more properties or lower 'minProperties'",
@@ -351,7 +397,11 @@ class Safety:
                 "write it as one, for example {'type': 'string'}",
             )
         if not self._has_example(pointer, name, properties[name]):
-            for at in self._reached_from({f"{pointer}/properties/{escape(name)}": ("", "")}):
+            place = f"{pointer}/properties/{escape(name)}"
+            other_draft = self._why_other_draft(place)
+            if other_draft:
+                return other_draft
+            for at in self._reached_from({place: ("", "")}):
                 key = _array_keyword_that_changed(self._nodes[at])
                 if self._older_draft and key and "array" not in self._examples.get(at, ()):
                     return _next(
@@ -411,6 +461,8 @@ class Safety:
     def _types_with_an_example(
         self, pointer: str, node: dict, examples: dict[str, frozenset[str]]
     ) -> frozenset[str]:
+        if pointer in self._other_draft:
+            return frozenset()
         allowed = node.get("type", list(_TYPES))
         allowed = allowed if isinstance(allowed, list) else [allowed]
         allowed = {name for name in allowed if isinstance(name, str)}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
@@ -229,12 +230,14 @@ def test_a_network_error_abstains(monkeypatch, tmp_path, capsys):
 
 # --- a 400 is about the schema only if the answer says so -----------------------
 
-def _google(*violations, reason=None):
+_BAD_REQUEST = {"@type": "type.googleapis.com/google.rpc.BadRequest"}
+
+
+def _google(*violations, reason=None, typed=_BAD_REQUEST):
     details = [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}]
     if violations:
         fields = [{"field": field, "description": "why"} for field in violations]
-        bad_request = "type.googleapis.com/google.rpc.BadRequest"
-        details = [{"@type": bad_request, "fieldViolations": fields}]
+        details = [{**typed, "fieldViolations": fields}]
     error = {"code": 400, "status": "INVALID_ARGUMENT", "message": "why it failed"}
     return {"error": {**error, "details": details}}
 
@@ -294,9 +297,26 @@ _REQUEST_ERRORS = [
     ("gemini", _google("generation_config.response_json_schema"), "why it failed"),
     ("gemini", _google("generation_config.response_json_schema_x.y"), "why it failed"),
     ("gemini", _google("contents[0].parts"), "why it failed"),
-    ("gemini", {"error": {"message": "m", "details": [None, 5, {"fieldViolations": 5}]}}, "m"),
-    ("gemini", {"error": {"message": "m", "details": {"fieldViolations": [{}]}}}, "m"),
-    ("gemini", {"error": {"message": "m", "details": [{"fieldViolations": [5, {}]}]}}, "m"),
+    *(
+        ("gemini", {"error": {"message": "m", "details": details}}, "m")
+        for details in (
+            [None, 5, {**_BAD_REQUEST, "fieldViolations": 5}],
+            {**_BAD_REQUEST, "fieldViolations": [{}]},
+            [{**_BAD_REQUEST, "fieldViolations": [5, {}]}],
+        )
+    ),
+    # Only a detail that says it is a ``google.rpc.BadRequest`` has documented violations.
+    *(
+        ("gemini", _google("generationConfig.responseJsonSchema.x", typed=typed), "why it failed")
+        for typed in (
+            {},
+            {"@type": None},
+            {"@type": ["google.rpc.BadRequest"]},
+            {"@type": "type.googleapis.com/google.rpc.ErrorInfo"},
+            {"@type": "type.googleapis.com/google.rpc.BadRequest.FieldViolation"},
+            {"@type": "type.googleapis.com/example.google.rpc.BadRequest"},
+        )
+    ),
 ]
 
 
@@ -337,6 +357,29 @@ def test_a_400_without_a_readable_error_is_a_request_error(
 ):
     _fake_provider(monkeypatch, 400, body, provider)
     rc, entry = _lint(tmp_path, capsys, _GOOD, provider=provider)
+    _assert_request_error(rc, entry, provider, message)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [TimeoutError("timed out"), ConnectionResetError(), http.client.IncompleteRead(b"{")],
+    ids=lambda problem: type(problem).__name__,
+)
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
+def test_a_400_stays_a_400_if_the_rest_of_the_answer_is_lost(
+    monkeypatch, tmp_path, capsys, provider, problem
+):
+    class Lost(io.BytesIO):
+        def read(self, *args):
+            raise problem
+
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 400, "", None, Lost())
+
+    monkeypatch.setenv(live.PROVIDER_KEY_ENV[provider], "not-a-key")
+    monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
+    rc, entry = _lint(tmp_path, capsys, _GOOD, provider=provider)
+    message = f"the answer could not be read ({type(problem).__name__})"
     _assert_request_error(rc, entry, provider, message)
 
 

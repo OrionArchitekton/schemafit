@@ -63,6 +63,13 @@ _REUSED = _open({"a": STRING}, ("a",))
 _HERE, _NOT_HERE = "https://example.com/s", "https://example.com/not"
 NOT_A = {"not": {"$ref": "#/$defs/A"}}
 
+_DRAFT_3, _DRAFT_4, _DRAFT_7 = (f"http://json-schema.org/draft-0{n}/schema#" for n in (3, 4, 7))
+_DRAFT_2020 = "https://json-schema.org/draft/2020-12/schema"
+# One item of any kind today. No value at all up to draft 2019-09, which has no
+# ``prefixItems``, so that ``items: false`` allows no item.
+_PAIR = {"type": "array", "minItems": 1, "prefixItems": [{}], "items": False}
+_OLD_PAIR = {"$schema": _DRAFT_7, **_PAIR}
+
 
 def _into_replaced(ref: str, replaced: dict) -> dict:
     """An open object with a property that refers into its ``additionalProperties``."""
@@ -387,6 +394,55 @@ CASES: dict[str, tuple[dict, object, set[str]]] = {
         [5, 0],
         {"anthropic", "cohere"},
     ),
+    # A part with a ``$schema`` of its own is read in that draft, and so is what it uses.
+    "a part in an older draft": (
+        _closed({"v": {"$id": "https://example.com/v", **_OLD_PAIR}}, **{"$schema": _DRAFT_2020}),
+        {},
+        {"openai"},
+    ),
+    "a part in an older draft, behind a reference": (
+        _closed({"v": {"$ref": "#/$defs/V"}}, **{"$defs": {"V": _OLD_PAIR}}), {}, {"openai"},
+    ),
+    "a property inside a part in an older draft": (
+        _closed({"v": _closed({"p": _PAIR}, **{"$schema": _DRAFT_7})}, ("v",)),
+        {"v": {}},
+        {"openai"},
+    ),
+    "a definition inside a part in an older draft": (
+        _closed(
+            {"v": {**_closed({"p": {"$ref": "#/properties/v/$defs/O"}}, ("p",)),
+                   "$schema": _DRAFT_7, "$defs": {"O": _closed({"q": _PAIR})}}},
+            ("v",),
+        ),
+        {"v": {"p": {}}},
+        {"openai"},
+    ),
+    "a definition that a part in an older draft uses": (
+        _closed(
+            {"v": {"$schema": _DRAFT_7, "$ref": "#/$defs/O"}, "w": {"$ref": "#/$defs/O"}},
+            ("v", "w"),
+            **{"$defs": {"O": _closed({"p": _PAIR})}},
+        ),
+        {"v": {}, "w": {}},
+        {"openai"},
+    ),
+    "minProperties, and a part in an older draft": (
+        _open({"v": _OLD_PAIR}, minProperties=1),
+        {"k": 1},
+        {"openai", "anthropic"},
+    ),
+    "a constraint that a part in draft-03 turns around": (
+        _closed(
+            {"v": {"$schema": _DRAFT_3, "disallow": [{"$ref": "#/$defs/A"}]}},
+            ("v",),
+            **{"$defs": {"A": {"minimum": 5}}},
+        ),
+        {"v": 1},
+        {"anthropic", "cohere"},
+    ),
+    "a number with a point, which is no integer in draft-04": (
+        _closed({"v": {"$schema": _DRAFT_4, "type": "integer", "enum": [1.0]}}), {}, {"openai"},
+    ),
 }
 
 
@@ -458,6 +514,76 @@ def test_repair_leaves_arrays_that_an_older_draft_reads_differently(draft):
         array = {"type": "array", "minItems": 1, "items": items}
         fixed = repair(_closed({"v": array}, **{"$schema": draft}), "openai")[0]
         assert fixed["required"] == required
+
+
+def test_repair_leaves_a_part_in_another_draft_and_says_why():
+    old_part = {**_open({"q": {**STRING, "minLength": 1}}), "$schema": _DRAFT_7}
+    schema = _open({"v": old_part, "w": _open({"q": STRING})}, ("v",))
+    for root in ({}, {"$schema": _DRAFT_2020}):
+        fixed, report = repair({**root, **schema}, "openai")
+        assert fixed["properties"]["v"] == old_part
+        # Everything else is repaired, also above that part.
+        assert fixed == {**root, **_closed({"v": old_part, "w": _closed({"q": STRING}, ("q",))},
+                                           ("v", "w"))}  # fmt: skip
+        assert set(report["manual_reasons"].values()) == {
+            "the part at #/properties/v names a draft of its own in '$schema', and repair reads "
+            "the whole schema in one draft. Next: write that part for the draft of the whole "
+            "schema and take its '$schema' out, then run repair again"
+        }
+    assert repair(schema, "cohere")[0] == schema  # which would drop ``minLength``
+    # Not required yet: the line above the part names the part too.
+    (reason,) = repair(_closed({"v": _OLD_PAIR}), "openai")[1]["manual_reasons"].values()
+    assert "the part at #/properties/v names a draft of its own" in reason
+    # The step the line names works.
+    del old_part["$schema"]
+    assert repair(schema, "openai")[1]["manual_reasons"] == {}
+
+
+@pytest.mark.parametrize(
+    ("root", "part"),
+    [
+        (_DRAFT_2020, _DRAFT_2020),
+        (None, _DRAFT_2020),
+        (None, _DRAFT_2020 + "#"),
+        (_DRAFT_7, "https://json-schema.org/draft-07/schema"),
+    ],
+)
+def test_a_part_that_names_the_draft_of_the_whole_schema_is_repaired(root, part):
+    schema = {**_open({"v": {**_open({"q": STRING}), "$schema": part}}), "$schema": root}
+    if root is None:
+        del schema["$schema"]
+    fixed, report = repair(schema, "openai")
+    assert report["manual_reasons"] == {}
+    assert fixed["properties"]["v"]["required"] == ["q"]
+
+
+@pytest.mark.parametrize("at_root", [True, False])
+def test_repair_changes_nothing_where_draft_03_is_named(at_root):
+    """It has ``disallow`` and ``extends``, which are not read as schemas here."""
+    part = {"disallow": [{"$ref": "#/$defs/A"}]}
+    schema = _closed({"v": part}, ("v",), **{"$defs": {"A": {"minimum": 5}}})
+    (schema if at_root else part)["$schema"] = _DRAFT_3
+    fixed, report = repair(schema, "anthropic")
+    assert fixed == schema
+    (reason,) = report["manual_reasons"].values()
+    assert "names draft-03" in reason and " Next: " in reason
+
+
+def test_an_id_in_a_draft_04_part_can_change_where_references_lead():
+    part = {"$schema": _DRAFT_4, "id": "https://example.com/v", "$ref": "#/definitions/A"}
+    schema = {**_open({"v": part}, ("v",)), "definitions": {"A": _open()}}
+    fixed, report = repair(schema, "openai")
+    assert fixed == schema
+    assert all("'id' at #/properties/v" in reason for reason in report["manual_reasons"].values())
+
+
+@pytest.mark.parametrize("draft", [_DRAFT_4, _DRAFT_7])
+def test_a_number_with_a_point_is_not_shown_to_be_an_integer(draft):
+    schema = _closed({"v": {"type": "integer", "enum": [1.0]}}, **{"$schema": draft})
+    fixed, report = repair(schema, "openai")
+    assert fixed == schema and report["manual_required"]
+    schema["properties"]["v"]["type"] = "number"
+    assert repair(schema, "openai")[0]["required"] == ["v"]
 
 
 # Properties that can have a value, but not one that repair can work out.

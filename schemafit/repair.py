@@ -52,10 +52,12 @@ def repair(schema: object, provider: str) -> tuple[Any, dict]:
         for finding in lint(fixed, provider):
             if finding.severity != "error":
                 continue  # warnings don't fail CI; leave them for the author
+            strategy = finding.auto_repair
             node = resolve_pointer(fixed, finding.node_pointer)
             if not isinstance(node, dict):
-                continue  # an earlier fix in this pass removed it
-            strategy = finding.auto_repair
+                if strategy != "manual":
+                    continue  # an earlier fix in this pass removed it
+                node = {}  # or the whole schema is ``true`` or ``false``
             # Closing is about the object. Its ``additionalProperties`` can be one as well.
             place = finding.node_pointer if strategy == "set_false" else finding.json_pointer
             tag = f"{finding.rule_id} @ {place}"

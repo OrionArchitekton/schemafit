@@ -47,6 +47,17 @@ def read_schema(path: str) -> str:
     return json.dumps(schema, sort_keys=True)
 
 
+def checked(findings: object) -> list[dict]:
+    """``findings``, if it is a list of findings with the two fields the totals count."""
+    if not isinstance(findings, list):
+        raise ValueError("'findings' is not a list")
+    for finding in findings:
+        known = finding["severity"] in ("error", "warning")
+        if not known or not isinstance(finding["keyword"], str):
+            raise ValueError(f"{finding!r} is not a finding")
+    return findings
+
+
 def lint(path: str) -> dict[str, list[dict]]:
     """The findings of every provider. Raises ValueError if any result is missing."""
     p = run_schemafit(path, "json")
@@ -54,7 +65,7 @@ def lint(path: str) -> dict[str, list[dict]]:
         if p.returncode not in (0, 1):  # 1 means that there are errors: a valid result
             raise ValueError(f"exit code {p.returncode}")
         (entry,) = json.loads(p.stdout).values()
-        return {prov: list(entry[prov]["findings"]) for prov in PROVIDERS}
+        return {prov: checked(entry[prov]["findings"]) for prov in PROVIDERS}
     except (ValueError, LookupError, TypeError, AttributeError) as exc:
         raise ValueError(
             f"no complete result from schemafit ({type(exc).__name__}: {exc}) {p.stderr[-300:]}"
@@ -92,10 +103,10 @@ def main(schema_dir: str) -> int:
     fail_any = clean_all = 0
     for r in results:
         errs = {
-            prov: [f for f in fs if f.get("severity") == "error"] for prov, fs in r.items()
+            prov: [f for f in fs if f["severity"] == "error"] for prov, fs in r.items()
         }
         prov_err.update(prov for prov in PROVIDERS if errs[prov])
-        err_kw.update(f.get("keyword") for fs in errs.values() for f in fs)
+        err_kw.update(f["keyword"] for fs in errs.values() for f in fs)
         fail_any += any(errs.values())
         clean_all += not any(r.values())
     n = len(first_with)
