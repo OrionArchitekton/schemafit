@@ -1,5 +1,9 @@
 # schemafit proof run — what it actually catches on 50 real LLM schemas
 
+> **Note, 2026-12-21:** several rules behind these numbers were wrong. The rerun
+> with corrected rules is in [RESULTS-2026-12-21.md](RESULTS-2026-12-21.md). The
+> text below is the original, unchanged.
+
 *Run 2026-06-28 · schemafit v0.5.0 · 5 providers (OpenAI, Anthropic, Gemini, Mistral, Cohere)*
 
 ## TL;DR

@@ -1,11 +1,15 @@
 # schemafit real-world benchmark
 
-**Question:** if you take JSON Schemas that developers *actually* feed to LLMs as
-tool definitions / structured outputs, how many would a major provider reject?
+**Question:** if you take public JSON Schemas written for LLM tools and structured
+outputs, how many would need a change to pass every provider's strict mode?
 
-**Answer (2026-06-28, schemafit v0.5.0):** across **50 real, public schemas**,
-**44 (88%) would be rejected by at least one provider's structured-output
-constraints**, and only **3 passed all five**. Full breakdown: [RESULTS.md](RESULTS.md).
+**Answer (2026-12-21, corrected rules):** of **50 public schemas**, **45 (90%)
+have an error on at least one provider** and **5 pass all five**. One rule drives
+it: 44 leave out `additionalProperties: false`. Full breakdown:
+[RESULTS-2026-12-21.md](RESULTS-2026-12-21.md).
+
+The first run (2026-06-28, v0.5.0) reported 44 (88%) and 3. Several of its rules
+were wrong. It is kept as published in [RESULTS.md](RESULTS.md).
 
 ## The corpus
 
@@ -38,13 +42,14 @@ schemafit lint <schema.json> --provider openai,anthropic,gemini,mistral,cohere -
 
 ## Honesty notes
 
-- **OpenAI is the firm case.** Strict Structured Outputs *require*
-  `additionalProperties: false` and every property in `required`; the schemas
-  that pass OpenAI genuinely carry both (verified). That's the rock-solid 88%.
-- **Mistral's number uses schemafit's more conservative rule** — its finding text
-  notes the constraint is example-derived (Mistral's docs *show* but don't
-  prose-mandate `additionalProperties:false`). Read Mistral as "likely-reject."
-- **Gemini hits are warnings** (`$ref` recursion, `anyOf`), not hard errors.
-- Every rule is grounded in a cited provider doc/issue (each finding carries a
-  `doc_url`). The corpus is provider-mixed by design, so 88% is a floor, not a
-  cherry-pick.
+- **This is a strict-mode number.** Many of the 50 are ordinary tool schemas that
+  were never meant for strict mode. The number does not say they are broken.
+- **OpenAI and Anthropic are the firm cases.** Both document that every object
+  must set `additionalProperties: false`.
+- **Mistral and Gemini report warnings, not errors.** Mistral's docs show the
+  strict shape in one example without requiring it. Gemini's docs describe the
+  flagged keywords as ignored, not rejected.
+- **Cohere** lists keywords as unsupported without saying whether the request
+  fails.
+- Every finding carries a `doc_url`. The corpus is hand-picked, so the percentage
+  does not estimate any wider population.

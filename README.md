@@ -4,50 +4,52 @@
 incompatibilities that make one provider `400` while another succeeds, *before*
 they hit production, as a fast, offline CI check.
 
-A JSON Schema / tool definition / `response_format` that works on OpenAI can
-`400` on Anthropic or Gemini (and vice-versa): nested `oneOf`, a missing
-`additionalProperties: false`, a `default` in a property, Anthropic-rejected
-validation keywords (`minLength`, `format`, `pattern`, …), Gemini's lack of
-`anyOf`/dict support. The API tells you it failed but not *which constraint*
-violated it, so teams hand-port schemas and debug by trial-and-error at runtime.
+A strict JSON Schema that works on one provider can `400` on another: a missing
+`additionalProperties: false`, a recursive `$defs`, a `minimum` that OpenAI
+accepts and Anthropic rejects, a `format` only one of them knows. Other
+keywords are accepted and then ignored, such as `minLength` on Anthropic and
+Gemini. Finding out at runtime means hand-porting schemas by trial and error.
 
 `schemafit` encodes each provider's documented constraint surface as a
 **versioned, declarative rule pack** and lints your schema statically, pointing
 at the exact JSON-Pointer path, the keyword, and why, with a non-zero exit code
 so CI fails the PR instead of prod.
 
-> Every rule is grounded in a real, cited provider issue (see
-> [`schemafit/rules/`](https://github.com/OrionArchitekton/schemafit/tree/main/schemafit/rules)). It is **not** a runtime client: it
-> makes no model calls, needs no API key, and has **zero runtime dependencies**.
+> Every rule links its source (see
+> [`schemafit/rules/`](https://github.com/OrionArchitekton/schemafit/tree/main/schemafit/rules)). An **error** cites the
+> provider's own docs or code. A rule with a weaker source is a **warning** and
+> says so. It is **not** a runtime client: it makes no model calls, needs no API
+> key, and has **zero runtime dependencies**.
 
 ## Try it in 10 seconds (no setup, no API key)
 
 Paste this into a terminal. It needs [uv](https://docs.astral.sh/uv/), whose `uvx`
 runs schemafit in a throwaway environment. The schema below is valid for OpenAI
-strict mode, but it uses two keywords that other providers reject:
+strict mode, but Anthropic rejects one of its keywords:
 
 ```bash
 echo '{"type":"object","additionalProperties":false,"properties":{"sku":{"type":"string","pattern":"^[A-Z]{3}-[0-9]{4}$"},"qty":{"type":"integer","minimum":1}},"required":["sku","qty"]}' \
   | uvx schemafit lint - --provider openai,anthropic,gemini,mistral,cohere
 ```
 
-Output from schemafit 0.5.1 (exit code 1, so a CI job fails here). Version 0.5.0
-prints the same findings with a different separator after PASS/FAIL:
+Output with the rules on this branch (exit code 1, so a CI job fails here).
+Version 0.5.1 also reports `pattern` as an Anthropic error, which is wrong:
+Anthropic supports it. See [CHANGELOG.md](https://github.com/OrionArchitekton/schemafit/blob/main/CHANGELOG.md).
 
 ```
 [openai] PASS: 0 error(s), 0 warning(s)
-[anthropic] FAIL: 2 error(s), 0 warning(s)
+[anthropic] FAIL: 1 error(s), 0 warning(s)
   ERROR   #/properties/qty/minimum  (anthropic-no-minimum)
-          Anthropic rejects the 'minimum' validation keyword (400 Bad Request).
-          ref: https://github.com/vercel/ai/issues/13355
-  ERROR   #/properties/sku/pattern  (anthropic-no-pattern)
-          Anthropic rejects the 'pattern' validation keyword (400 Bad Request).
-          ref: https://github.com/vercel/ai/issues/13355
+          Anthropic returns a 400 for numerical constraints such as 'minimum'.
+          ref: https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules
 [gemini] PASS: 0 error(s), 0 warning(s)
 [mistral] PASS: 0 error(s), 0 warning(s)
-[cohere] FAIL: 1 error(s), 0 warning(s)
+[cohere] FAIL: 1 error(s), 1 warning(s)
   ERROR   #/properties/qty/minimum  (cohere-no-minimum)
           Cohere structured outputs do not support the 'minimum' numeric range keyword.
+          ref: https://docs.cohere.com/docs/structured-outputs
+  WARNING #/properties/sku/pattern  (cohere-pattern-anchors)
+          Cohere lists ^, $, ?= and ?! as not supported inside 'pattern'. The docs do not say whether the request fails.
           ref: https://docs.cohere.com/docs/structured-outputs
 ```
 
@@ -56,17 +58,23 @@ No uv? `pip install schemafit` (Python 3.11+), then run the same line without
 `repair - --provider anthropic`; it prints the fixed schema and counts which
 fixes drop a constraint (`lossy=`).
 
-## Proof: 88% of real LLM schemas would be rejected somewhere
+## Benchmark: 45 of 50 public schemas fail a strict check
 
-I ran schemafit across **50 real, public** structured-output / tool schemas
-from the OpenAI & Anthropic cookbooks, popular agent frameworks (instructor,
-langchain, pydantic-ai, crewai, …), and official MCP servers. **44 of 50 (88%)
-would be rejected by at least one major provider's constraints, and only 3
-passed all five.** The #1 culprit: `additionalProperties`, the field almost
-nobody sets, which OpenAI strict Structured Outputs *requires* to be `false`.
-That rule drives the headline: the 44 are exactly the schemas OpenAI strict mode
-rejects. If you don't use strict mode, the numbers that matter are Anthropic
-(6 of 50) and Cohere (13 of 50).
+I ran schemafit across **50 public** structured-output and tool schemas from the
+OpenAI and Anthropic cookbooks, agent frameworks (instructor, langchain,
+pydantic-ai, crewai, and others), and official MCP servers. **45 of 50 (90%) have
+at least one error, and 5 pass all five providers.**
+
+Read that as a strict-mode number. One rule drives it: 44 of the 50 leave out
+`additionalProperties: false`, which OpenAI strict mode and Anthropic structured
+outputs both require. Many of these are ordinary tool schemas, including all 18
+from MCP servers, that were never written for strict mode. The number shows how
+much you would have to change to turn strict mode on. It does not show how many
+schemas are broken today.
+
+The first run (June 2026) reported 44 of 50 and 3 clean. Several rules behind it
+were wrong, most of all for Anthropic (6 of 50 then, 45 now) and Mistral (44
+errors then, 0 now). Both runs are kept side by side.
 
 Full breakdown, per-provider numbers, and how to reproduce it on your own
 schemas: [`benchmarks/`](https://github.com/OrionArchitekton/schemafit/tree/main/benchmarks).
@@ -186,11 +194,14 @@ provider and **failing closed** on a rejection. It is **opt-in and key-gated**:
 
 | Provider | Checks (grounded in) |
 |---|---|
-| `openai` | `additionalProperties:false` required; all properties required; no `default`; no `oneOf` in array items ([openai-agents-python#474](https://github.com/openai/openai-agents-python/issues/474), [claude-task-master#1522](https://github.com/eyaltoledano/claude-task-master/issues/1522)) |
-| `anthropic` | 13 rejected validation keywords on the **strict structured-output surface**: `minLength`/`maxLength`/`pattern`/`format`/`minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`minItems`/`maxItems`/`uniqueItems`/`minProperties`/`maxProperties` ([vercel/ai#13355](https://github.com/vercel/ai/issues/13355), [anthropic-sdk-python#1034](https://github.com/anthropics/anthropic-sdk-python/issues/1034)). General Messages-API tool `input_schema` is more permissive, so run this pack against schemas you send on the structured-output path. |
-| `gemini` | **Portability warnings** (version-sensitive, non-failing by default): `anyOf` (rejected by ≤2.0 / old SDKs, supported by 2.5), `oneOf`, open dict (`additionalProperties` schema), `$ref` recursion. Gemini's schema support changed fast (`anyOf` Jan 2026, `additionalProperties` Nov 2025), so these *warn*; use `--strict` to gate on them. ([python-genai#460](https://github.com/googleapis/python-genai/issues/460), [docs](https://ai.google.dev/gemini-api/docs/structured-output)) |
-| `mistral` *(new in v0.3)* | Strict custom structured-output conventions: `additionalProperties:false` required and every property listed in `required`. **Thin pack**: Mistral's docs do not enumerate a per-keyword unsupported list, so no keyword-blocklist rules are invented; these two rules are *example-derived* from the official sample. Notes (not lint rules): the request must use `response_format: json_schema` with `strict:true`, and all models except `codestral-mamba` are supported. ([Mistral custom structured output](https://docs.mistral.ai/capabilities/structured-output/custom_structured_output/)) |
-| `cohere` *(new in v0.3)* | Hard-error unsupported structured-output keywords from Cohere's keyword-support table: composition `allOf`/`oneOf`/`not`; numeric ranges `minimum`/`maximum`; array-length `minItems`/`maxItems`; string-length `minLength`/`maxLength`; `uniqueItems` (marked unsupported for both structured-output columns; allowed only under regular Tool Use with `strict_tools=False`). Supported and **not** flagged: `anyOf`, `$ref`/`$def`, `enum`, `const`, `pattern`. Structural (v0.4): top-level schema must be `type: object`; every object (incl. nested) must specify ≥1 `required` field. Caveat (still not a rule): regex anchors (`^`, `$`, `?=`, `?!`) *inside* a `pattern` are unsupported; anchor detection needs value-inspection and remains deferred. Primary-sourced to [docs.cohere.com/docs/structured-outputs](https://docs.cohere.com/docs/structured-outputs). |
+| `openai` | Strict mode (`strict: true`). Errors: `additionalProperties: false` and every property in `required`; root must be an object and not `anyOf`; no `oneOf`, `allOf`, `not`, `if`/`then`/`else`, `dependentRequired`, `dependentSchemas`; no `format` outside the documented nine; no `uniqueItems: true`. Warning: `default` (the guide does not say, and reports conflict). ([docs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas)) |
+| `anthropic` | JSON outputs and strict tool use, which share one set of limits; tools without `strict: true` do not follow them. Errors: `additionalProperties: false` required on every object; no `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf`; no `maxItems`/`uniqueItems`, and `minItems` only as 0 or 1; no `oneOf` or `not`; no `anyOf` beside `type` or `properties`; no conflicting or nested `allOf`; only scalars in `enum` and `const`; no external `$ref`; no recursion through `$defs`; `format` only from the documented ten; `pattern` without backreferences, lookarounds or `\b`. Warnings: `minLength`/`maxLength` (accepted, not enforced), a root `$ref: "#"`, `nullable`, and `minProperties`/`maxProperties` (not in the docs). ([docs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules)) |
+| `gemini` | JSON Schema mode. **Warnings only**, because the docs describe these as ignored, not rejected: `minLength`, `maxLength`, `minProperties`, `maxProperties`, `uniqueItems`, `contains`, `minContains`, `maxContains`, `allOf`; `anyOf` or `oneOf` beside `type`; `oneOf` (treated like `anyOf`); recursive `$ref` (supported, with advice). Use `--strict` to gate on them. ([docs](https://aistudio.google.com/docs/structured-output#json-schema-support)) |
+| `mistral` | **Warnings only.** Mistral's docs give one strict example and no list of required or rejected keywords. The two rules (`additionalProperties: false`, every property in `required`) copy that example. ([docs](https://docs.mistral.ai/inference/conversations/structured-output/custom)) |
+| `cohere` | Structured Outputs for JSON and for tools with `strict_tools=True`. Errors: root must be `type: object`; every object needs at least one `required` field; no `allOf`/`oneOf`/`not`, `minimum`/`maximum`, `minItems`/`maxItems`, `minLength`/`maxLength`, `uniqueItems`. Warnings: `^`, `$` and lookarounds inside `pattern`; `format` outside `date-time`, `uuid`, `date`, `time`. The docs call the keywords unsupported but do not say whether the request fails or the keyword is ignored. ([docs](https://docs.cohere.com/docs/structured-outputs)) |
+
+Not checked: size and complexity limits (property counts, nesting depth, enum
+size, strict tools per request), and the extra limits on OpenAI fine-tuned models.
 
 ## Exit codes
 

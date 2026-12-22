@@ -4,6 +4,54 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Every rule was checked against the provider's own documentation. Several were
+wrong. **Expect different results:** Anthropic now fails any schema with an
+object that does not set `additionalProperties: false`, and Mistral no longer
+fails anything unless you use `--strict`.
+
+### Fixed
+- **Anthropic: supported keywords are no longer errors, and `repair` no longer
+  deletes them.** `pattern` is an error only for backreferences, lookarounds and
+  word boundaries. `format` is an error only outside the ten documented values.
+  `minItems` is an error only for values other than 0 and 1.
+- **Anthropic: `minLength` and `maxLength` are warnings.** The API accepts them
+  and does not enforce them.
+- **Anthropic: `minProperties` and `maxProperties` are warnings.** The docs do
+  not mention them.
+- **OpenAI: `default` is a warning, and `repair` no longer deletes it.** The
+  guide does not say it is rejected.
+- **Mistral: both rules are warnings.** They come from an example in the docs,
+  not from a stated requirement.
+- **Gemini: `$ref` warns only when it is recursive**, and the `oneOf` text now
+  says what the API does with it.
+- `doc_url` on every error points at the provider's own docs or code, not at a
+  third-party issue.
+
+### Added
+- **Anthropic errors:** `additionalProperties: false` missing on an object;
+  `oneOf`; `not`; `multipleOf`; `anyOf` beside `type` or `properties`; nested or
+  conflicting `allOf`; objects or arrays in `enum` and `const`; external `$ref`;
+  recursion through `$defs`. Warnings: a self-reference to the root, `nullable`.
+- **OpenAI errors:** root that is not an object; `anyOf` at the root; `oneOf`
+  outside array items; `allOf`, `not`, `if`, `then`, `else`, `dependentRequired`,
+  `dependentSchemas`; undocumented `format` values such as `uri`;
+  `uniqueItems: true`.
+- **Gemini warnings:** keywords the API ignores (lengths, property counts,
+  `uniqueItems`, `contains`, `allOf`), and `anyOf` or `oneOf` beside `type`.
+- **Cohere warnings:** regex anchors and lookarounds in `pattern`, and `format`
+  values outside the documented four.
+- New rule kinds for value-aware and structural checks, listed in
+  `CONTRIBUTING.md`. Existing kinds and rule files work as before.
+- `benchmarks/RESULTS-2026-12-21.md`: the same 50 schemas under the old and the
+  corrected rules.
+
+### Removed
+- `gemini-anyof-version-sensitive` and `gemini-open-dict-version-sensitive`.
+  Gemini's docs list both `anyOf` and schema-valued `additionalProperties` as
+  supported.
+
 ## [0.5.1] - 2026-10-24
 
 ### Changed
