@@ -1,41 +1,128 @@
 {
   "provider": "gemini",
-  "doc": "Gemini response_schema portability cautions. NOTE: Gemini's structured-output schema support has evolved fast — Gemini 2.5 added anyOf (Jan 2026) and the API added additionalProperties (Nov 2025); older models (<=2.0) and older python-genai SDK versions rejected them. These are therefore emitted as WARNINGS (version-sensitive portability cautions), not hard errors — use --strict to fail CI on them.",
+  "doc": "Gemini structured output with a JSON Schema (response_format schema, or responseJsonSchema on generateContent). Gemini's docs describe these keywords as ignored or loosely enforced, not rejected, so every rule here is a warning; use --strict to fail CI on them. The older OpenAPI-style Schema object (responseSchema) supports fewer keywords and is not covered. Not checked: limits on schema size and nesting, which the docs mention without numbers.",
   "rules": [
-    {
-      "id": "gemini-anyof-version-sensitive",
-      "kind": "forbidden_keyword",
-      "keyword": "anyOf",
-      "severity": "warning",
-      "auto_repair": "manual",
-      "reason": "'anyOf' is supported by current Gemini 2.5 (Jan 2026) but raises 'AnyOf is not supported' on older Gemini models / older python-genai. Portability caution for older targets.",
-      "doc_url": "https://github.com/googleapis/python-genai/issues/460"
-    },
     {
       "id": "gemini-oneof-unsupported",
       "kind": "forbidden_keyword",
       "keyword": "oneOf",
       "severity": "warning",
       "auto_repair": "manual",
-      "reason": "Gemini's response schema models alternatives via 'anyOf', not 'oneOf'; 'oneOf' is not a documented response_schema keyword. Prefer anyOf.",
-      "doc_url": "https://ai.google.dev/gemini-api/docs/structured-output"
-    },
-    {
-      "id": "gemini-open-dict-version-sensitive",
-      "kind": "forbidden_additional_properties_schema",
-      "severity": "warning",
-      "auto_repair": "manual",
-      "reason": "Open-ended dict/map types (additionalProperties as a schema): the Gemini API added additionalProperties support (Nov 2025), but older python-genai rejects it client-side. Portability caution for older SDK versions.",
-      "doc_url": "https://github.com/googleapis/python-genai/issues/1815"
+      "reason": "Gemini treats 'oneOf' like 'anyOf' and does not enforce that only one branch matches.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
     },
     {
       "id": "gemini-ref-recursion-risk",
-      "kind": "forbidden_keyword",
-      "keyword": "$ref",
+      "kind": "recursive_ref",
       "severity": "warning",
       "auto_repair": "manual",
-      "reason": "Gemini may fail on '$ref' / self-referencing schemas (maximum recursion errors); inline or flatten the reference.",
-      "doc_url": "https://github.com/googleapis/python-genai/issues/460"
+      "reason": "Gemini supports recursive schemas. Its docs advise making the recursive reference optional or nullable so output can end.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-anyof-ignored-beside-type",
+      "kind": "forbidden_sibling",
+      "keyword": "anyOf",
+      "siblings": [
+        "type"
+      ],
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini ignores 'anyOf' on a node that also sets 'type'. Move 'type' into each branch.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-oneof-ignored-beside-type",
+      "kind": "forbidden_sibling",
+      "keyword": "oneOf",
+      "siblings": [
+        "type"
+      ],
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini ignores 'oneOf' on a node that also sets 'type'. Move 'type' into each branch.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-ignores-allOf",
+      "kind": "forbidden_keyword",
+      "keyword": "allOf",
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini accepts 'allOf' but ignores it. Check it in your own code.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-ignores-minLength",
+      "kind": "forbidden_keyword",
+      "keyword": "minLength",
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini accepts 'minLength' but ignores it. Check it in your own code.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-ignores-maxLength",
+      "kind": "forbidden_keyword",
+      "keyword": "maxLength",
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini accepts 'maxLength' but ignores it. Check it in your own code.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-ignores-minProperties",
+      "kind": "forbidden_keyword",
+      "keyword": "minProperties",
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini accepts 'minProperties' but ignores it. Check it in your own code.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-ignores-maxProperties",
+      "kind": "forbidden_keyword",
+      "keyword": "maxProperties",
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini accepts 'maxProperties' but ignores it. Check it in your own code.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-ignores-uniqueItems",
+      "kind": "forbidden_keyword",
+      "keyword": "uniqueItems",
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini accepts 'uniqueItems' but ignores it. Check it in your own code.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-ignores-contains",
+      "kind": "forbidden_keyword",
+      "keyword": "contains",
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini accepts 'contains' but ignores it. Check it in your own code.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-ignores-minContains",
+      "kind": "forbidden_keyword",
+      "keyword": "minContains",
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini accepts 'minContains' but ignores it. Check it in your own code.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
+    },
+    {
+      "id": "gemini-ignores-maxContains",
+      "kind": "forbidden_keyword",
+      "keyword": "maxContains",
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Gemini accepts 'maxContains' but ignores it. Check it in your own code.",
+      "doc_url": "https://aistudio.google.com/docs/structured-output#json-schema-support"
     }
   ]
 }

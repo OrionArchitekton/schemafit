@@ -35,15 +35,15 @@ def test_sarif_is_valid_2_1_0_document():
 
 def test_sarif_bad_schema_has_error_result_with_ruleid_and_helpuri():
     results = lint_multi(
-        {"type": "object", "properties": {"n": {"type": "string", "minLength": 1}}}, ["anthropic"]
+        {"type": "object", "properties": {"n": {"type": "integer", "minimum": 1}}}, ["anthropic"]
     )
     run = json.loads(format_sarif(results, uri="order.json"))["runs"][0]
     assert run["results"], "expected at least one SARIF result"
-    r0 = next(r for r in run["results"] if r["ruleId"] == "anthropic-no-minLength")
+    r0 = next(r for r in run["results"] if r["ruleId"] == "anthropic-no-minimum")
     assert r0["level"] == "error"
     assert r0["message"]["text"]
     rule = run["tool"]["driver"]["rules"][r0["ruleIndex"]]
-    assert rule["id"] == "anthropic-no-minLength"
+    assert rule["id"] == "anthropic-no-minimum"
     assert rule["helpUri"].startswith("http")
     loc = r0["locations"][0]
     assert loc["logicalLocations"][0]["fullyQualifiedName"].startswith("#/")
@@ -67,10 +67,10 @@ def test_sarif_clean_schema_is_valid_with_empty_results():
     assert run["tool"]["driver"]["name"] == "schemafit"
 
 
-def test_sarif_warning_level_for_gemini_portability_warning():
-    # Gemini anyOf is a version-sensitive *warning* -> SARIF level "warning".
+def test_sarif_warning_level_for_gemini_ignored_keyword():
+    # Gemini ignores minLength: a *warning* -> SARIF level "warning".
     results = lint_multi(
-        {"type": "object", "properties": {"s": {"anyOf": [{"type": "string"}, {"type": "null"}]}}},
+        {"type": "object", "properties": {"s": {"type": "string", "minLength": 1}}},
         ["gemini"],
     )
     run = json.loads(format_sarif(results))["runs"][0]

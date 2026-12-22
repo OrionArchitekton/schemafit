@@ -21,8 +21,8 @@ from .live import resolve_drift_doc_url, verify_providers
 from .model import Finding
 from .repair import repair
 
-# A schema that is valid for OpenAI but deliberately trips Anthropic (rejected
-# validation keywords) and Gemini (anyOf). Used by `demo` for a hermetic proof.
+# A schema that is valid for OpenAI but deliberately trips Anthropic (numeric range)
+# and Cohere, and warns on Gemini (lengths). Used by `demo` for a hermetic proof.
 DEMO_BAD_SCHEMA: dict = {
     "type": "object",
     "additionalProperties": False,
@@ -109,7 +109,7 @@ def cmd_lint(args: argparse.Namespace) -> int:
                         kind = "drift"
                         reason = (
                             f"Rule-pack drift detected for {prov}: live verification "
-                            f"rejected the schema but static pack had no violations. "
+                            f"rejected the schema but static pack had no errors. "
                             f"Pack may lag provider docs (client={lr.client}): {lr.detail}"
                         )
                         # use pure helper: first rules[].doc_url, never pack["doc"]
@@ -210,10 +210,11 @@ def cmd_demo(_args: argparse.Namespace) -> int:
     n_before = sum(1 for f in before if f.severity == "error")
     exit_before = 1 if has_errors(before) else 0
     print(f"PROVIDER=anthropic INPUT=demo-bad VIOLATIONS={n_before} EXIT={exit_before}")
-    if before:
+    first = next((f for f in before if f.severity == "error"), None)
+    if first:
         print(
-            f"VIOLATION_PATH={before[0].json_pointer} "
-            f"(keyword: {before[0].keyword} -> rejected by anthropic)"
+            f"VIOLATION_PATH={first.json_pointer} "
+            f"(keyword: {first.keyword} -> rejected by anthropic)"
         )
 
     fixed, rep = repair(DEMO_BAD_SCHEMA, "anthropic")
@@ -231,7 +232,7 @@ def cmd_demo(_args: argparse.Namespace) -> int:
     )
     print(f"MULTI: {rendered}")
     gem_warns = sum(1 for f in matrix["gemini"] if f.severity == "warning")
-    print(f"NOTE: gemini portability warnings={gem_warns} (version-sensitive, non-failing)")
+    print(f"NOTE: gemini portability warnings={gem_warns} (non-failing)")
 
     ok = has_errors(before) and not has_errors(after)
     print("PROOF_OK" if ok else "PROOF_FAILED")

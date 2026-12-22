@@ -24,8 +24,11 @@ def test_repair_strips_anthropic_keywords_then_passes():
     assert rep["auto_fixed"], "expected auto-fixes recorded"
     assert rep["lossy"], "dropping validation constraints is lossy and must be flagged"
     # original is untouched (deepcopy)
-    assert "minLength" in schema["properties"]["name"]
-    assert "minLength" not in fixed["properties"]["name"]
+    assert "minimum" in schema["properties"]["age"]
+    assert "minimum" not in fixed["properties"]["age"]
+    # keywords the provider accepts survive the repair
+    assert fixed["properties"]["name"] == schema["properties"]["name"]
+    assert fixed["properties"]["email"] == schema["properties"]["email"]
 
 
 def test_repair_injects_additional_properties_false():

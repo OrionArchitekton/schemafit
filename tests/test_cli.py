@@ -61,7 +61,7 @@ def test_lint_multiple_files(tmp_path):
 
 
 def test_strict_flag_fails_on_warning(tmp_path, capsys):
-    # $ref is a Gemini warning; default lint passes, --strict fails.
+    # A recursive $ref is a Gemini warning; default lint passes, --strict fails.
     path = _write(tmp_path, {"type": "object", "properties": {"s": {"$ref": "#"}}})
     assert main(["lint", path, "--provider", "gemini"]) == 0
     capsys.readouterr()
@@ -72,15 +72,15 @@ def test_repair_command_writes_valid_output(tmp_path, capsys):
     schema = {
         "type": "object",
         "additionalProperties": False,
-        "properties": {"name": {"type": "string", "minLength": 1}},
-        "required": ["name"],
+        "properties": {"age": {"type": "integer", "minimum": 1}},
+        "required": ["age"],
     }
     path = _write(tmp_path, schema)
     out = tmp_path / "fixed.json"
     rc = main(["repair", path, "--provider", "anthropic", "--out", str(out)])
     assert rc == 0
     fixed = json.loads(out.read_text())
-    assert "minLength" not in fixed["properties"]["name"]
+    assert "minimum" not in fixed["properties"]["age"]
 
 
 def test_providers_command(capsys):

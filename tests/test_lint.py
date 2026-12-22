@@ -5,21 +5,21 @@ from __future__ import annotations
 import pytest
 
 from schemafit import has_errors, lint, lint_multi
-from schemafit.linter import PROVIDERS
+from schemafit.linter import PROVIDERS, apply_rule
 
 
 def _ids(findings):
     return {f.rule_id for f in findings}
 
 
-# --- Anthropic: rejected validation keywords (vercel/ai#13355) -----------------
+# --- Anthropic: schema limits (per-rule cases live in test_provider_docs_rules.py) ---
 
 def test_anthropic_rejects_validation_keywords():
     schema = {
         "type": "object",
         "additionalProperties": False,
         "properties": {
-            "name": {"type": "string", "minLength": 1, "maxLength": 50, "pattern": "^x"},
+            "name": {"type": "string", "pattern": "^x"},
             "email": {"type": "string", "format": "email"},
             "age": {"type": "integer", "minimum": 0, "maximum": 120},
         },
@@ -27,23 +27,15 @@ def test_anthropic_rejects_validation_keywords():
     }
     findings = lint(schema, "anthropic")
     assert has_errors(findings)
-    got = _ids(findings)
-    for rid in (
-        "anthropic-no-minLength",
-        "anthropic-no-maxLength",
-        "anthropic-no-pattern",
-        "anthropic-no-format",
-        "anthropic-no-minimum",
-        "anthropic-no-maximum",
-    ):
-        assert rid in got, f"expected {rid} to fire"
+    # pattern and format are supported, so only the numeric range is reported
+    assert _ids(findings) == {"anthropic-no-minimum", "anthropic-no-maximum"}
 
 
 def test_anthropic_pointer_is_precise():
-    schema = {"type": "object", "properties": {"name": {"type": "string", "minLength": 1}}}
-    findings = [f for f in lint(schema, "anthropic") if f.rule_id == "anthropic-no-minLength"]
+    schema = {"type": "object", "properties": {"age": {"type": "integer", "minimum": 1}}}
+    findings = [f for f in lint(schema, "anthropic") if f.rule_id == "anthropic-no-minimum"]
     assert len(findings) == 1
-    assert findings[0].json_pointer == "#/properties/name/minLength"
+    assert findings[0].json_pointer == "#/properties/age/minimum"
 
 
 # --- OpenAI: strict structured-output constraints ------------------------------
@@ -56,19 +48,8 @@ def test_openai_requires_additional_properties_false():
     assert has_errors(findings)
 
 
-def test_openai_forbids_default():
-    # openai-agents-python#474: default is not permitted within a property definition
-    schema = {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {"a": {"type": "string", "default": "x"}},
-        "required": ["a"],
-    }
-    assert "openai-no-default" in _ids(lint(schema, "openai"))
-
-
 def test_openai_forbids_oneof_in_array_items_only():
-    # openai-agents-python#474: oneOf not permitted within array items
+    # Reported once: this rule covers array items, openai-no-oneof covers the rest
     bad = {
         "type": "object",
         "additionalProperties": False,
@@ -101,32 +82,9 @@ def test_openai_all_properties_required():
     assert findings[0].keyword == "b"  # the missing one
 
 
-# --- Gemini: unsupported constructs (python-genai#460) -------------------------
+# --- Gemini: documented limits are ignored keywords, never rejections ----------
 
-def test_gemini_anyof_is_version_sensitive_warning():
-    # Current Gemini 2.5 (Jan 2026) supports anyOf, so it must NOT hard-fail CI;
-    # it is a portability warning for older models/SDKs.
-    schema = {
-        "type": "object",
-        "properties": {"status": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
-    }
-    findings = lint(schema, "gemini")
-    anyof = [f for f in findings if f.rule_id == "gemini-anyof-version-sensitive"]
-    assert len(anyof) == 1
-    assert anyof[0].severity == "warning"
-    assert not has_errors(findings)
-
-
-def test_gemini_open_dict_is_warning():
-    schema = {"type": "object", "additionalProperties": {"type": "string"}}
-    findings = lint(schema, "gemini")
-    od = [f for f in findings if f.rule_id == "gemini-open-dict-version-sensitive"]
-    assert len(od) == 1
-    assert od[0].severity == "warning"
-    assert not has_errors(findings)
-
-
-def test_gemini_ref_is_warning_not_error():
+def test_gemini_recursive_ref_is_warning_not_error():
     schema = {"type": "object", "properties": {"self": {"$ref": "#"}}}
     findings = [f for f in lint(schema, "gemini") if f.rule_id == "gemini-ref-recursion-risk"]
     assert len(findings) == 1
@@ -161,16 +119,16 @@ def test_divergence_is_provider_specific():
         "type": "object",
         "additionalProperties": False,
         "properties": {
+            "age": {"type": "integer", "minimum": 1},
             "name": {"type": "string", "minLength": 1},
-            "status": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         },
-        "required": ["name", "status"],
+        "required": ["age", "name"],
     }
     results = lint_multi(schema, list(PROVIDERS))
-    assert not has_errors(results["openai"])   # additionalProps+required ok; anyOf allowed
-    assert has_errors(results["anthropic"])    # minLength rejected (hard 400 -> error)
-    assert not has_errors(results["gemini"])   # anyOf is version-sensitive -> warning, not error
-    assert any(f.rule_id == "gemini-anyof-version-sensitive" for f in results["gemini"])
+    assert not has_errors(results["openai"])   # supports both keywords
+    assert has_errors(results["anthropic"])    # minimum is rejected (400 -> error)
+    assert not has_errors(results["gemini"])   # minLength is ignored -> warning, not error
+    assert any(f.rule_id == "gemini-ignores-minLength" for f in results["gemini"])
 
 
 def test_array_with_properties_not_treated_as_object():
@@ -234,3 +192,11 @@ def test_structural_good_cohere_passes():
         "required": ["id"],
     }
     assert not has_errors(lint(good, "cohere"))
+
+
+def test_open_map_rule_kind_still_works_for_custom_packs():
+    # No built-in pack uses this kind any more; rule files that do must keep working.
+    rule = {"id": "x-open-map", "kind": "forbidden_additional_properties_schema"}
+    node = {"type": "object", "additionalProperties": {"type": "string"}}
+    findings = apply_rule(rule, "gemini", [("#", node, frozenset())])
+    assert [f.json_pointer for f in findings] == ["#/additionalProperties"]

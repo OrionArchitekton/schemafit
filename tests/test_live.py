@@ -76,7 +76,7 @@ def test_get_client_is_mock_without_key_real_with_key(monkeypatch):
 
 def test_verify_providers_returns_per_provider_mock_verdicts():
     out = verify_providers(_BAD, ["openai", "anthropic", "gemini"], allow_real=False)
-    assert out["anthropic"].accepted is False  # minLength -> rejected
+    assert out["anthropic"].accepted is False  # no additionalProperties:false
     assert out["anthropic"].client == "mock"
     assert out["gemini"].accepted is True  # gemini treats these as warnings -> accepted
 
@@ -233,6 +233,7 @@ def test_no_live_verify_leaves_static_path_unchanged(tmp_path, capsys):
 def test_cli_drift_mock_bad_produces_drift_finding_and_nonzero_exit(tmp_path, capsys):
     """Drift case: static-clean schema (for cohere) but mock live reveals violation.
     (via live_modeled_rejects for anchored pattern in fixture).
+    The static pack only warns about anchors, so a live rejection is still drift.
     Expect rule_id containing 'drift', FAIL, exit 1.
     """
     # use the committed drift fixture (relative path works from repo root under pytest)
