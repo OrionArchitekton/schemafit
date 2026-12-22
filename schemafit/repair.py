@@ -1,74 +1,76 @@
 """Best-effort, conservative auto-repair toward a provider-valid schema.
 
-Repair is deliberately limited to transforms that are *safe* or whose lossiness
-is reported. It never silently changes meaning without flagging it. Transforms
-it cannot perform safely are returned as ``manual_required`` rather than guessed.
+Repair makes a change only if :mod:`.safety` can show that a value the schema
+accepts today still fits afterwards. Every change is reported as lossy, because it
+changes what the schema accepts. Everything else is returned as ``manual_required``
+with the reason, rather than guessed.
 """
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from .linter import lint
-from .refs import reached_from, sharing_a_value
-from .walk import resolve_pointer, walk
+from .safety import Safety
+from .walk import resolve_pointer
+
+
+def _copy(value: object) -> Any:
+    """A deep copy that shares nothing, not even an object used in two places.
+
+    ``copy.deepcopy`` keeps such a link, and a fix in one place would edit the other.
+    """
+    if isinstance(value, dict):
+        return {key: _copy(item) for key, item in value.items()}
+    return [_copy(item) for item in value] if isinstance(value, list) else value
 
 
 def repair(schema: object, provider: str) -> tuple[Any, dict]:
     """Return ``(fixed_schema, report)``.
 
-    report = {auto_fixed: [...], lossy: [...], manual_required: [...]}
-    Each entry is a short ``"<rule_id> @ <pointer>"`` string.
+    report = {auto_fixed: [...], lossy: [...], manual_required: [...], manual_reasons: {...}}
+    Each entry is a short ``"<rule_id> @ <pointer>"`` string; ``manual_reasons`` maps
+    each one left for a person to the reason.
     """
-    fixed = copy.deepcopy(schema)
-    report: dict[str, list[str]] = {"auto_fixed": [], "lossy": [], "manual_required": []}
+    fixed = _copy(schema)
+    report: dict[str, Any] = {"auto_fixed": [], "lossy": []}
 
-    nodes = list(walk(fixed))
-    shared = sharing_a_value(nodes)
-    # Loosening a schema under ``not`` or ``if`` tightens the whole, and vice versa.
-    inverted = reached_from(
-        nodes, [f"{ptr}/{key}" for ptr, node, _ctx in nodes for key in ("not", "if") if key in node]
-    )
-
-    # Re-lint the working copy; apply fixes by each rule's declared strategy.
-    for finding in lint(fixed, provider):
-        if finding.severity != "error":
-            continue  # warnings don't fail CI; leave them for the author
-        node = resolve_pointer(fixed, finding.node_pointer)
-        if not isinstance(node, dict):
-            # The node was removed/overwritten by an earlier fix in this pass —
-            # already handled; do not emit a dangling tag.
-            continue
-        tag = f"{finding.rule_id} @ {finding.json_pointer}"
-
-        strategy = finding.auto_repair
-        if finding.node_pointer in inverted:
-            strategy = "manual"
-        elif strategy == "set_false" and finding.node_pointer in shared:
-            strategy = "manual"  # closing it could contradict the schema beside it
-        if strategy == "strip":
-            # Dropping a validation constraint is provider-valid but lossy.
-            if finding.keyword in node:
-                del node[finding.keyword]
-                report["auto_fixed"].append(tag)
-                report["lossy"].append(tag)
-        elif strategy == "set_false":
-            # Closing an object always changes what it accepts.
-            node[finding.keyword] = False
+    # One fix can make another one safe, so go on until nothing changes.
+    before_dropping: Safety | None = None
+    added: dict[str, set[str]] = {}
+    changed = True
+    while changed:
+        changed = False
+        reasons: dict[str, str] = {}
+        safety = Safety(fixed, before_dropping)
+        for finding in lint(fixed, provider):
+            if finding.severity != "error":
+                continue  # warnings don't fail CI; leave them for the author
+            node = resolve_pointer(fixed, finding.node_pointer)
+            if not isinstance(node, dict):
+                continue  # an earlier fix in this pass removed it
+            tag = f"{finding.rule_id} @ {finding.json_pointer}"
+            reason = safety.why_not(finding, node)
+            if reason is not None:
+                reasons[tag] = reason
+                continue
+            if finding.auto_repair == "strip":
+                node.pop(finding.keyword, None)
+                before_dropping = before_dropping or safety
+            elif finding.auto_repair == "set_false":
+                node[finding.keyword] = False
+            else:  # fill_required
+                # The names already listed keep their order; new ones follow property order.
+                new = added.setdefault(finding.node_pointer, set())
+                new.add(finding.json_pointer.removeprefix(f"{finding.node_pointer}/properties/"))
+                listed = [name for name in node.get("required", []) if name not in new]
+                filled = [name for name in node["properties"] if name in new]
+                node["required"] = list(dict.fromkeys([*listed, *filled]))
+            # Every fix changes what the schema accepts.
             report["auto_fixed"].append(tag)
             report["lossy"].append(tag)
-        elif strategy == "fill_required":
-            props = node.get("properties")
-            if isinstance(props, dict):
-                node["required"] = list(dict.fromkeys([*node.get("required", []), *props]))
-                report["auto_fixed"].append(tag)
-                report["lossy"].append(tag)  # optional fields made required
-            else:
-                report["manual_required"].append(tag)
-        else:
-            # "manual": structural rewrites (anyOf/oneOf removal, dict->object)
-            # are unsafe to guess — surface for a human.
-            report["manual_required"].append(tag)
+            changed = True
 
+    report["manual_required"] = list(reasons)
+    report["manual_reasons"] = reasons
     return fixed, report

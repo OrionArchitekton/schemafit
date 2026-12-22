@@ -65,8 +65,9 @@ schemafit demo
 ## Adding a new rule *kind*
 
 Implement it in `schemafit/linter.py::apply_rule` and, if auto-fixable, in
-`schemafit/repair.py`. Unsafe transforms must be reported as `manual_required`,
-never guessed.
+`schemafit/repair.py`. A repair may only make a change that `schemafit/safety.py`
+can show is safe. Anything else must be reported as `manual_required` with the
+reason, never guessed.
 
 ## Pull requests
 

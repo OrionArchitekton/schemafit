@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import urllib.error
 
 import pytest
 
@@ -89,6 +90,57 @@ def test_live_verify_makes_no_network_call_on_mock_path(monkeypatch, tmp_path, c
     rc = main(["lint", _write(tmp_path, _GOOD), "--provider", "openai", "--live-verify"])
     assert rc == 0
     assert "confirmed_by_provider=True" in capsys.readouterr().out
+
+
+# --- the real client, with a fake transport: no key, no network ----------------
+
+def _fake_provider(monkeypatch, status, body):
+    """Answer every request with ``status`` and record what was sent."""
+    sent = []
+
+    def urlopen(request, timeout):
+        sent.append(request)
+        if status >= 400:
+            raise urllib.error.HTTPError(request.full_url, status, "", None, io.BytesIO(body))
+        response = io.BytesIO(body)
+        response.status = status
+        return response
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-key")
+    monkeypatch.delenv("SCHEMAFIT_ANTHROPIC_MODEL", raising=False)
+    monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
+    return sent
+
+
+def test_anthropic_probe_sends_a_strict_tool(monkeypatch):
+    """The rules describe strict tools. Without ``strict`` the API checks none of them."""
+    sent = _fake_provider(monkeypatch, 200, b"{}")
+    result = verify_providers(_GOOD, ["anthropic"])["anthropic"]
+    assert (result.accepted, result.client) == (True, "anthropic")
+    assert [request.full_url for request in sent] == ["https://api.anthropic.com/v1/messages"]
+    payload = json.loads(sent[0].data)
+    assert payload["tools"] == [
+        {"name": "schemafit_probe", "strict": True, "input_schema": _GOOD}
+    ]
+    # The earlier default, Claude Haiku 3.5, is retired: every request to it fails.
+    assert payload["model"] == "claude-haiku-5-5"
+
+
+def test_anthropic_probe_uses_the_model_from_the_environment(monkeypatch):
+    sent = _fake_provider(monkeypatch, 200, b"{}")
+    monkeypatch.setenv("SCHEMAFIT_ANTHROPIC_MODEL", "some-other-model")
+    verify_providers(_GOOD, ["anthropic"])
+    assert json.loads(sent[0].data)["model"] == "some-other-model"
+
+
+@pytest.mark.parametrize(("status", "accepted"), [(400, False), (404, None), (429, None)])
+def test_anthropic_probe_reports_only_a_400_as_a_refusal(monkeypatch, status, accepted):
+    body = json.dumps({"type": "error", "error": {"message": "why it failed"}}).encode()
+    _fake_provider(monkeypatch, status, body)
+    result = verify_providers(_BAD, ["anthropic"])["anthropic"]
+    assert result.accepted is accepted
+    # A 400 can have another cause than the schema, so the message has to be shown.
+    assert result.detail == ("HTTP 400: why it failed" if status == 400 else f"HTTP {status}")
 
 
 # --- CLI integration: confirm-good, fail-closed-bad ---------------------------

@@ -28,7 +28,7 @@ Repository = "https://github.com/OrionArchitekton/schemafit"
 Issues = "https://github.com/OrionArchitekton/schemafit/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = ["pytest>=8.0", "ruff>=0.6", "jsonschema>=4.23"]
 # `--live-verify` real provider calls use the standard library (urllib), so the
 # core stays dependency-free. This extra is reserved for optional provider SDKs;
 # it intentionally adds no dependency today.

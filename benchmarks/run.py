@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Reproduce the schemafit real-world benchmark.
 
-Runs `schemafit lint` over a directory of JSON Schema files against all five
-providers and prints the aggregate (rejection rate, per-provider, top violations).
+Runs `schemafit lint` over a directory of JSON Schema files with the rules of all
+five providers and prints the totals (schemas with an error, errors per provider, top
+keywords). This is a static check against the providers' published rules. No schema is
+sent to a provider.
 
 Usage:
     pip install schemafit
@@ -11,7 +13,7 @@ Usage:
 The 50 schemas behind benchmarks/RESULTS.md are NOT vendored (they belong to
 their upstream projects); every source is listed with a raw URL in
 benchmarks/sources.tsv so you can audit or re-fetch them. Point this script at
-your OWN tool/output schemas to see what your providers would reject.
+your OWN tool/output schemas to see which published rules they break.
 """
 from __future__ import annotations
 
@@ -63,8 +65,9 @@ def main(schema_dir: str) -> int:
         clean_all += (not any_err and not any_warn)
     n = len(files)
     print(f"schemas: {n}")
-    print(f"would error on >=1 provider: {fail_any} ({100*fail_any//n}%)")
-    print(f"perfectly clean on all five: {clean_all} ({100*clean_all//n}%)")
+    print("static check against published rules; nothing was sent to a provider")
+    print(f"error for >=1 provider: {fail_any} ({100*fail_any//n}%)")
+    print(f"no finding for any of the five: {clean_all} ({100*clean_all//n}%)")
     print("per-provider errors:", dict(prov_err))
     print("top error keywords:", err_kw.most_common(8))
     return 0

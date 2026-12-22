@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.6.0] - 2026-12-23
+## [0.6.0] - unreleased
 
 Every rule was checked against the provider's own documentation. Several were
 wrong. **Expect different results:** Anthropic now fails any schema with an
@@ -28,12 +28,24 @@ now fails only a malformed `required`.
   says what the API does with it.
 - **Gemini: the opt-in live probe sends `responseJsonSchema`**, the field these
   rules describe, instead of the older `responseSchema`.
+- **Anthropic: the opt-in live probe sends the tool with `strict: true`.** Without it,
+  the limits these rules describe do not apply, and an accepted request proved
+  little. The default model is now `claude-haiku-5-5`, because the earlier one is
+  retired. The README says what `--live-verify` proves and what it does not.
 - **`repair` keeps your key order.** It used to sort every key, and models write
   properties in schema order. Names added to `required` follow property order.
-- **`repair` leaves objects that share a value for you.** Closing an object that
-  another schema also describes (`allOf`, `$ref` or `anyOf` beside `properties`,
-  `if`, `not` and similar) could leave a schema nothing can satisfy. It also edits
-  nothing under `not` or `if`. Every object it does close now counts as lossy.
+- **`repair` makes a change only if it can show that something the schema accepts
+  today still fits afterwards.** It could turn a usable schema into one that nothing
+  satisfies: by requiring a property that is recursive, `false` or otherwise
+  impossible, or by closing an object that needs a name it does not list
+  (`required`, `minProperties`, an object `const` or `enum`, a second schema for the
+  same value, a `$ref` into the part that is replaced, and similar). Those places are
+  now left for you, so expect more `MANUAL` lines. Every object it does close counts
+  as lossy.
+- **`repair` goes on until it finds nothing more to fix**, so a second run changes
+  nothing, unless the first one dropped a constraint: then a property it left as
+  impossible can have become possible.
+- **`repair` no longer edits two places when one Python object is used in both.**
 - **A `required` that is not a list of strings is an error for every provider.**
   It used to crash the OpenAI and Mistral checks or pass unnoticed, for example
   `"required": true` on a property.
@@ -56,10 +68,15 @@ now fails only a malformed `required`.
   `uniqueItems`, `contains`, `allOf`), and `anyOf` or `oneOf` beside `type`.
 - **Cohere warnings:** regex anchors and lookarounds in `pattern`, and `format`
   values outside the documented four.
+- `repair` says why it left each place: after each `MANUAL` line in the CLI, and as
+  `manual_reasons` in the report of the Python function.
 - New rule kinds for value-aware and structural checks, listed in
   `CONTRIBUTING.md`. Existing kinds and rule files work as before.
 - `benchmarks/RESULTS-2026-12-21.md`: the same 50 schemas under the old and the
-  corrected rules.
+  corrected rules. It is a static check against the providers' published rules. No
+  schema was sent to a provider.
+- `jsonschema` as a development dependency, used only by the tests of `repair`. The
+  package itself still has no dependencies.
 
 ### Removed
 - `gemini-anyof-version-sensitive` and `gemini-open-dict-version-sensitive`.

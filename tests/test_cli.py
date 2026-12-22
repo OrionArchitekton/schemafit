@@ -83,6 +83,17 @@ def test_repair_command_writes_valid_output(tmp_path, capsys):
     assert "minimum" not in fixed["properties"]["age"]
 
 
+def test_repair_says_why_it_left_something(tmp_path, capsys):
+    path = _write(tmp_path, {"type": "object", "minProperties": 1})
+    assert main(["repair", path, "--provider", "openai"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"type": "object", "minProperties": 1}
+    assert captured.err.splitlines()[-1] == (
+        "  MANUAL openai-additional-properties-false @ #: "
+        "minProperties may need more than the listed properties"
+    )
+
+
 def test_providers_command(capsys):
     assert main(["providers"]) == 0
     assert "anthropic" in capsys.readouterr().out

@@ -4,7 +4,7 @@
 incompatibilities that make one provider `400` while another succeeds, *before*
 they hit production, as a fast, offline CI check.
 
-A strict JSON Schema that works on one provider can `400` on another: a missing
+A strict JSON Schema that follows one provider's rules can `400` on another: a missing
 `additionalProperties: false`, a recursive `$defs`, a `minimum` that OpenAI
 accepts and Anthropic rejects, a `format` only one of them knows. Other
 keywords are accepted and then ignored, such as `minLength` on Anthropic and
@@ -56,27 +56,32 @@ it. See [CHANGELOG.md](https://github.com/OrionArchitekton/schemafit/blob/main/C
 No uv? `pip install schemafit` (Python 3.11+), then run the same line without
 `uvx`. To get a provider-valid variant, swap `lint ... --provider ...` for
 `repair - --provider anthropic`; it prints the fixed schema, counts the fixes that
-change what it accepts (`lossy=`), and lists what it left for you (`MANUAL`).
+change what it accepts (`lossy=`), and lists what it left for you and why
+(`MANUAL`). It makes a change only if it can show that something your schema
+accepts today still fits afterwards.
 
-## Benchmark: 45 of 50 public schemas fail a strict check
+## Benchmark: a static check of 50 public schemas
 
-I ran schemafit across **50 public** structured-output and tool schemas from the
+This is a **static check against the providers' published rules. No schema was sent
+to a provider.** It covers **50 public** structured-output and tool schemas from the
 OpenAI and Anthropic cookbooks, agent frameworks (instructor, langchain,
-pydantic-ai, crewai, and others), and official MCP servers. **45 of 50 (90%) have
-at least one error, and 5 pass all five providers.**
+pydantic-ai, crewai, and others), and official MCP servers. In that check, **45 of
+50 (90%) break at least one provider's strict-mode rules, and 5 have no finding for
+any of the five providers.**
 
-Read that as a strict-mode number. One rule drives it: 44 of the 50 leave out
-`additionalProperties: false`, which OpenAI strict mode and Anthropic structured
-outputs both require. Many of these are ordinary tool schemas, including all 18
-from MCP servers, that were never written for strict mode. The number shows how
-much you would have to change to turn strict mode on. It does not show how many
-schemas are broken today.
+One rule drives the number: 44 of the 50 leave out `additionalProperties: false`,
+which the published rules for OpenAI strict mode and Anthropic structured outputs
+both ask for. Many of these are ordinary tool schemas, including all 18 from MCP
+servers, that were never written for strict mode. The static check shows how much
+you would have to change to follow the strict-mode rules. It does not show how many
+schemas are broken today, or what a provider does with them.
 
-The first run (June 2026) reported 44 of 50 and 3 clean. Several rules behind it
-were wrong, most of all for Anthropic (6 of 50 then, 45 now) and Mistral (44
-errors then, 0 now). Both runs are kept side by side.
+The first run of the same static check (June 2026) reported 44 of 50 with an error
+and 3 with no finding. Several rules behind it were wrong, most of all for
+Anthropic (6 of 50 then, 45 now) and Mistral (44 errors then, 0 now). Both runs are
+kept side by side.
 
-Full breakdown, per-provider numbers, and how to reproduce it on your own
+Full breakdown, per-provider numbers, and how to run the static check on your own
 schemas: [`benchmarks/`](https://github.com/OrionArchitekton/schemafit/tree/main/benchmarks).
 
 ## Why this and not Instructor / BAML / LiteLLM / Vercel AI SDK?
@@ -172,9 +177,9 @@ empty `results` array, which clears stale alerts):
 
 ## Live verification (`--live-verify`, opt-in)
 
-`--live-verify` turns *"the docs forbid this"* into *"the provider actually
-accepted/rejected it"* by sending a minimal structured-output probe to each
-provider and **failing closed** on a rejection. It is **opt-in and key-gated**:
+With a key, `--live-verify` sends one small request that carries your schema to the
+provider, reports whether it was refused, and **fails closed** on a refusal. It is
+**opt-in and key-gated**:
 
 - **Default = MOCK**: with no provider key in the environment it uses a
   deterministic, network-free client modeled on the static rule pack, so CI and
@@ -182,10 +187,28 @@ provider and **failing closed** on a rejection. It is **opt-in and key-gated**:
 - **Real call**: only when the provider's key (`OPENAI_API_KEY`,
   `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) is present in the environment. Real calls
   use the standard library (no new dependency); the `[live]` extra is reserved for
-  optional provider SDKs.
+  optional provider SDKs. Mistral and Cohere have no real client, so they always use
+  the mock.
 - **Tri-state**: `confirmed_by_provider` is `true` (accepted), `false` (rejected
   → exit 1), or `null` (abstained: no key / rate-limited / network error).
   Abstaining is **not** a rejection and never fails CI.
+
+**What it proves.** With a key: that one request with your schema was, or was not,
+refused with a `400`, for one model, at that moment. The schema goes where the rules
+apply: a strict `json_schema` response format for OpenAI, a tool with
+[`strict: true`](https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use)
+for Anthropic, `responseJsonSchema` for Gemini.
+
+**What it does not prove.**
+
+- That the provider enforces every keyword. Some are accepted and then ignored.
+- That another model agrees. Set `SCHEMAFIT_OPENAI_MODEL`,
+  `SCHEMAFIT_ANTHROPIC_MODEL` or `SCHEMAFIT_GEMINI_MODEL` to the model you use.
+- That the output will be right. Only the status of the request is read.
+- That a `400` is about the schema. It can have another cause, such as a
+  [spend limit](https://platform.claude.com/docs/en/api/errors), so read the message.
+- Anything about the provider when the output says `client=mock`. The mock repeats
+  the static rules.
 
 > Never commit an API key. The real path reads keys only from the environment and
 > never echoes their value. Leave `--live-verify` out of default CI.

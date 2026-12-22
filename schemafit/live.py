@@ -12,6 +12,12 @@ library (``urllib``) so the core package stays dependency-free; the ``[live]``
 optional-extra is reserved for provider SDKs. The real path is opt-in, never
 runs in default CI (no key is present there), and no key value is ever surfaced.
 
+What a real call shows: whether one request carrying this schema was refused with a
+400, for one model, at that moment. An accepted request does not show that every
+keyword is enforced, that another model agrees, or that the output will be right. A
+400 can have another cause, such as a spend limit, so read the message. The mock
+shows nothing about the provider: it repeats the static rules.
+
 Tri-state verdict (``LiveResult.accepted`` / ``Finding.confirmed_by_provider``):
 
 * ``True``  — the provider accepted the schema (confirmed compatible).
@@ -165,10 +171,11 @@ def _build_request(provider: str, schema: object) -> tuple[str, dict, dict]:
     elif provider == "anthropic":
         endpoint = "https://api.anthropic.com/v1/messages"
         payload = {
-            "model": os.environ.get("SCHEMAFIT_ANTHROPIC_MODEL", "claude-3-5-haiku-latest"),
+            "model": os.environ.get("SCHEMAFIT_ANTHROPIC_MODEL", "claude-haiku-5-5"),
             "max_tokens": 1,
             "messages": [{"role": "user", "content": "schemafit live-verify probe"}],
-            "tools": [{"name": "schemafit_probe", "input_schema": schema}],
+            # The limits the rules describe apply to strict tools only.
+            "tools": [{"name": "schemafit_probe", "strict": True, "input_schema": schema}],
         }
         headers = {
             "x-api-key": key,

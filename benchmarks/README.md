@@ -1,14 +1,18 @@
 # schemafit real-world benchmark
 
-**Question:** if you take public JSON Schemas written for LLM tools and structured
-outputs, how many would need a change to pass every provider's strict mode?
+**This is a static check against the providers' published rules. No schema was sent
+to a provider.**
 
-**Answer (2026-12-21, corrected rules):** of **50 public schemas**, **45 (90%)
-have an error on at least one provider** and **5 pass all five**. One rule drives
-it: 44 leave out `additionalProperties: false`. Full breakdown:
+**Question:** if you take public JSON Schemas written for LLM tools and structured
+outputs, how many break a published strict-mode rule of at least one provider?
+
+**Answer (2026-12-21, corrected rules):** of **50 public schemas**, the static check
+finds **an error for at least one provider in 45 (90%)** and **nothing for any of the
+five in 5**. One rule drives it: 44 leave out `additionalProperties: false`. Full
+breakdown:
 [RESULTS-2026-12-21.md](RESULTS-2026-12-21.md).
 
-The first run (2026-06-28, v0.5.0) reported 44 (88%) and 3. Several of its rules
+The first static run (2026-06-28, v0.5.0) reported 44 (88%) and 3. Several of its rules
 were wrong. It is kept as published in [RESULTS.md](RESULTS.md).
 
 ## The corpus
@@ -42,7 +46,7 @@ schemafit lint <schema.json> --provider openai,anthropic,gemini,mistral,cohere -
 
 ## Honesty notes
 
-- **This is a strict-mode number.** Many of the 50 are ordinary tool schemas that
+- **This is a strict-mode number from a static check.** Many of the 50 are ordinary tool schemas that
   were never meant for strict mode. The number does not say they are broken.
 - **OpenAI is the firm case.** Its docs say every object must set
   `additionalProperties: false`, and that a strict request with an unsupported

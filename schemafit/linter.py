@@ -48,7 +48,7 @@ def _same_json_value(a: object, b: object) -> bool:
     return isinstance(a, bool) == isinstance(b, bool) and a == b
 
 
-def _required_names(node: dict) -> list[str] | None:
+def required_names(node: dict) -> list[str] | None:
     """The names in ``required``, or ``None`` if the keyword is malformed."""
     names = node.get("required", [])
     ok = isinstance(names, list) and all(isinstance(name, str) for name in names)
@@ -171,13 +171,13 @@ def apply_rule(
 
     elif kind == "required_must_be_names":
         for ptr, node, _ctx in nodes:
-            if _required_names(node) is None:
+            if required_names(node) is None:
                 out.append(mk(ptr, _join(ptr, "required"), "required"))
 
     elif kind == "object_all_properties_required":
         for ptr, node, _ctx in nodes:
             props = node.get("properties")
-            required = _required_names(node)
+            required = required_names(node)
             if _is_object_schema(node) and isinstance(props, dict) and required is not None:
                 for name in props:
                     if name not in required:
@@ -211,7 +211,7 @@ def apply_rule(
 
     elif kind == "object_min_one_required":
         for ptr, node, _ctx in nodes:
-            if _is_object_schema(node) and _required_names(node) == []:
+            if _is_object_schema(node) and required_names(node) == []:
                 json_ptr = _join(ptr, "required") if "required" in node else ptr
                 out.append(mk(ptr, json_ptr, "required"))
 

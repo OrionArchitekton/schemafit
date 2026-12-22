@@ -192,8 +192,8 @@ def cmd_repair(args: argparse.Namespace) -> int:
         f"lossy={len(rep['lossy'])} manual_required={len(rep['manual_required'])}",
         file=sys.stderr,
     )
-    for tag in rep["manual_required"]:
-        print(f"  MANUAL {tag}", file=sys.stderr)
+    for tag, reason in rep["manual_reasons"].items():
+        print(f"  MANUAL {tag}: {reason}", file=sys.stderr)
     return 0
 
 
