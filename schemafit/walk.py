@@ -36,12 +36,13 @@ _CHILD_SCHEMA_KEYS = (
 _CHILD_LIST_KEYS = ("allOf", "anyOf", "oneOf", "prefixItems")
 
 
-def _escape(token: str) -> str:
+def escape(token: str) -> str:
     """Escape a JSON Pointer reference token (RFC 6901)."""
     return token.replace("~", "~0").replace("/", "~1")
 
 
-def _unescape(token: str) -> str:
+def unescape(token: str) -> str:
+    """Undo ``escape``."""
     return token.replace("~1", "/").replace("~0", "~")
 
 
@@ -60,7 +61,7 @@ def walk(
         if isinstance(sub, dict):
             child_ctx = frozenset({"property"}) if key == "properties" else frozenset()
             for name, child in sub.items():
-                yield from walk(child, f"{pointer}/{key}/{_escape(str(name))}", child_ctx)
+                yield from walk(child, f"{pointer}/{key}/{escape(str(name))}", child_ctx)
 
     for key in _CHILD_SCHEMA_KEYS:
         sub = schema.get(key)
@@ -94,7 +95,7 @@ def walk(
     if isinstance(deps, dict):
         for name, child in deps.items():
             if isinstance(child, dict):
-                yield from walk(child, f"{pointer}/dependencies/{_escape(str(name))}", frozenset())
+                yield from walk(child, f"{pointer}/dependencies/{escape(str(name))}", frozenset())
 
 
 def resolve_pointer(root: object, pointer: str) -> object | None:
@@ -105,7 +106,7 @@ def resolve_pointer(root: object, pointer: str) -> object | None:
         return None
     node: object = root
     for raw in pointer[2:].split("/"):
-        token = _unescape(raw)
+        token = unescape(raw)
         if isinstance(node, list):
             try:
                 node = node[int(token)]

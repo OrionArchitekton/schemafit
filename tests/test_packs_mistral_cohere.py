@@ -55,8 +55,8 @@ def test_cohere_rejects_unsupported_keywords():
 def test_cohere_does_not_flag_supported_keywords():
     # W2 false-positive guard: anyOf, $ref, enum, const, pattern are SUPPORTED by
     # Cohere structured outputs and must NOT be flagged. (pattern itself is
-    # supported; only regex anchors inside it are not — that's a v0.4 deferral,
-    # so a plain pattern without anchors must still pass.)
+    # supported; only regex anchors inside it are not, and those have their own
+    # warning, so a plain pattern without anchors must stay clean.)
     schema = {
         "type": "object",
         "additionalProperties": False,
@@ -133,10 +133,12 @@ def test_cohere_bad_fixture_fails_under_cohere(capsys):
     assert "cohere" in capsys.readouterr().out.lower()
 
 
-def test_mistral_bad_fixture_fails_under_mistral(capsys):
-    rc = main(["lint", str(FIXTURES / "mistral-bad.json"), "--provider", "mistral"])
-    assert rc == 1
-    assert "mistral" in capsys.readouterr().out.lower()
+def test_mistral_bad_fixture_warns_and_fails_only_under_strict(capsys):
+    # Mistral's docs show the strict shape in an example but never require it.
+    args = ["lint", str(FIXTURES / "mistral-bad.json"), "--provider", "mistral"]
+    assert main(args) == 0
+    assert "WARNING" in capsys.readouterr().out
+    assert main([*args, "--strict"]) == 1
 
 
 def test_new_bad_fixtures_pass_unaffected_providers():

@@ -1,6 +1,6 @@
 {
   "provider": "openai",
-  "doc": "OpenAI strict structured-outputs / response_format constraints",
+  "doc": "OpenAI strict Structured Outputs (response_format json_schema with strict:true, and function tools with strict:true). Non-strict tools and JSON mode do not follow these rules. Source: the 'Supported schemas' section of OpenAI's Structured Outputs guide. Not checked: size limits (properties, nesting depth, enum values) and the extra limits on fine-tuned models.",
   "rules": [
     {
       "id": "openai-additional-properties-false",
@@ -10,7 +10,7 @@
       "severity": "error",
       "auto_repair": "set_false",
       "reason": "OpenAI strict structured outputs require every object schema to set additionalProperties:false.",
-      "doc_url": "https://platform.openai.com/docs/guides/structured-outputs"
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
     },
     {
       "id": "openai-all-properties-required",
@@ -18,16 +18,16 @@
       "severity": "error",
       "auto_repair": "fill_required",
       "reason": "OpenAI strict structured outputs require every defined property to appear in 'required' (model optionality via a nullable union instead).",
-      "doc_url": "https://platform.openai.com/docs/guides/structured-outputs"
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
     },
     {
       "id": "openai-no-default",
       "kind": "forbidden_keyword",
       "keyword": "default",
-      "severity": "error",
-      "auto_repair": "strip",
-      "reason": "OpenAI structured outputs reject 'default' within a property definition.",
-      "doc_url": "https://github.com/openai/openai-agents-python/issues/474"
+      "severity": "warning",
+      "auto_repair": "manual",
+      "reason": "Weak source: OpenAI's guide does not say whether 'default' is allowed, and reports of the API's behavior conflict. Test it before you rely on it.",
+      "doc_url": "https://github.com/openai/openai-agents-python/issues/4390"
     },
     {
       "id": "openai-no-oneof-in-array-items",
@@ -36,8 +36,140 @@
       "context": "array_items",
       "severity": "error",
       "auto_repair": "manual",
-      "reason": "OpenAI rejects 'oneOf' within the items definition of an array property (use anyOf).",
-      "doc_url": "https://github.com/openai/openai-agents-python/issues/474"
+      "reason": "OpenAI strict structured outputs do not support 'oneOf'; the supported union keyword is 'anyOf'.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-no-oneof",
+      "kind": "forbidden_keyword",
+      "keyword": "oneOf",
+      "except_context": "array_items",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs do not support 'oneOf'; the supported union keyword is 'anyOf'.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-no-allOf",
+      "kind": "forbidden_keyword",
+      "keyword": "allOf",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs do not support 'allOf'. A strict request with an unsupported schema returns an error.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-no-not",
+      "kind": "forbidden_keyword",
+      "keyword": "not",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs do not support 'not'. A strict request with an unsupported schema returns an error.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-no-dependentRequired",
+      "kind": "forbidden_keyword",
+      "keyword": "dependentRequired",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs do not support 'dependentRequired'. A strict request with an unsupported schema returns an error.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-no-dependentSchemas",
+      "kind": "forbidden_keyword",
+      "keyword": "dependentSchemas",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs do not support 'dependentSchemas'. A strict request with an unsupported schema returns an error.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-no-if",
+      "kind": "forbidden_keyword",
+      "keyword": "if",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs do not support 'if'. A strict request with an unsupported schema returns an error.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-no-then",
+      "kind": "forbidden_keyword",
+      "keyword": "then",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs do not support 'then'. A strict request with an unsupported schema returns an error.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-no-else",
+      "kind": "forbidden_keyword",
+      "keyword": "else",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs do not support 'else'. A strict request with an unsupported schema returns an error.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-root-must-be-object",
+      "kind": "root_must_be_object",
+      "allow_root_ref": true,
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs require the root schema to be an object.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-root-no-anyof",
+      "kind": "forbidden_keyword_in_context",
+      "keyword": "anyOf",
+      "context": "root",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "OpenAI strict structured outputs do not allow 'anyOf' at the root of the schema.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-unsupported-format",
+      "kind": "keyword_value_not_allowed",
+      "keyword": "format",
+      "allowed": [
+        "date-time",
+        "time",
+        "date",
+        "duration",
+        "email",
+        "hostname",
+        "ipv4",
+        "ipv6",
+        "uuid"
+      ],
+      "severity": "error",
+      "auto_repair": "strip",
+      "reason": "OpenAI strict structured outputs accept only these 'format' values: date-time, time, date, duration, email, hostname, ipv4, ipv6, uuid.",
+      "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas"
+    },
+    {
+      "id": "openai-no-uniqueItems",
+      "kind": "keyword_value_not_allowed",
+      "keyword": "uniqueItems",
+      "allowed": [
+        false
+      ],
+      "severity": "error",
+      "auto_repair": "strip",
+      "reason": "OpenAI's guide lists only 'minItems' and 'maxItems' for arrays, and OpenAI's own schema checker flags 'uniqueItems': true.",
+      "doc_url": "https://github.com/openai/openai-python/blob/94ba827/examples/check_job_inputs.py"
+    },
+    {
+      "id": "openai-malformed-required",
+      "kind": "required_must_be_names",
+      "severity": "error",
+      "auto_repair": "manual",
+      "reason": "Not valid JSON Schema: 'required' must be a list of property names. It belongs on the object that has the properties, not on a property.",
+      "doc_url": "https://json-schema.org/understanding-json-schema/reference/object#required"
     }
   ]
 }

@@ -4,6 +4,146 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-23
+
+Every rule was checked against the provider's own documentation. Several were
+wrong. **Expect different results:** Anthropic now fails any schema with an
+object that does not set `additionalProperties: false`. Without `--strict`, Mistral
+now fails only a malformed `required`.
+
+**`--live-verify` behaves differently.** Without a key it no longer confirms or refuses
+anything, and a `400` that does not name the schema is no longer called a refusal of the
+schema.
+
+### Changed
+- **`--live-verify` without a key confirms nothing.** The mock used to repeat the static
+  check as `confirmed_by_provider: true` or `false`, and could report `*-live-rejection`
+  or `*-drift`, although no provider had been asked. Now the value is `null` in the entry
+  and in every finding, and the exit code is that of the static check. A Cohere schema with
+  a regex anchor used to exit 1 with `cohere-drift`; it now exits 0 with the static warning.
+- **JSON and SARIF say who was asked.** With `--live-verify`, each provider's entry in the
+  JSON output has a `live_verify` block with `client`, `verdict` and `detail`. SARIF has the
+  same per file and provider in the run's `properties.live_verify`. Without a key the client
+  is `mock` and the verdict `not_sent`.
+- **An HTTP 400 counts as a refusal of the schema only if the answer names the schema** in
+  a way the provider documents. Any other 400, such as `Invalid max_tokens`, is a new
+  finding, `<provider>-request-error`, with the provider's message, exit code 1 and
+  `confirmed_by_provider: null`. It used to be reported as `*-drift` or `*-live-rejection`.
+  That includes a 400 whose text gets lost on the way, which used to exit 0.
+  Anthropic documents no such way, so there every 400 is a request error. The README has the
+  rule for each provider.
+- **`benchmarks/run.py` stops on an incomplete run.** It used to skip a file it could not
+  read, count it anyway and exit 0. Now it names every unreadable, repeated or incompletely
+  checked file, prints no totals and exits 1. A complete run prints the version it measured
+  and the number of distinct schemas and of completed provider results.
+- `schemafit demo` says "breaks a published anthropic rule" where it said "rejected by
+  anthropic". The demo asks no provider.
+- In Python, `schemafit.live.interpret_response` takes the provider and returns a
+  `LiveResult`, and `live_modeled_rejects` is gone.
+
+### Fixed
+- **Anthropic: supported keywords are no longer errors, and `repair` no longer
+  deletes them.** `pattern` is an error only for backreferences, lookarounds and
+  word boundaries. `format` is an error only outside the ten documented values.
+  `minItems` is an error only for values other than 0 and 1.
+- **Anthropic: `minLength` and `maxLength` are warnings.** The API accepts them
+  and does not enforce them.
+- **Anthropic: `minProperties` and `maxProperties` are warnings.** The docs do
+  not mention them.
+- **OpenAI: `default` is a warning, and `repair` no longer deletes it.** The
+  guide does not say it is rejected.
+- **Mistral: both rules are warnings.** They come from an example in the docs,
+  not from a stated requirement.
+- **Gemini: `$ref` warns only when it is recursive**, and the `oneOf` text now
+  says what the API does with it.
+- **Gemini: the opt-in live probe sends `responseJsonSchema`**, the field these
+  rules describe, instead of the older `responseSchema`.
+- **Anthropic: the opt-in live probe sends the tool with `strict: true`.** Without it,
+  the limits these rules describe do not apply, and an accepted request proved
+  little. The default model is now `claude-haiku-5-5`, because the earlier one is
+  retired, and the request asks for API version `2026-10-21`, as in the docs for strict
+  tools.
+- **`repair` keeps your key order.** It used to sort every key, and models write
+  properties in schema order. Names added to `required` follow property order.
+- **`repair` makes a change only if it can show that something the schema accepts
+  today still fits afterwards.** It could turn a usable schema into one that nothing
+  satisfies: by requiring a property that is recursive, `false` or otherwise
+  impossible, or by closing an object that needs a name it does not list
+  (`required`, `minProperties`, an object `const` or `enum`, a second schema for the
+  same value, a `$ref` into the part that is replaced, and similar). Those places are
+  now left for you, so expect more `MANUAL` lines. If any `$ref` leads to a place
+  `repair` does not read, such as `components`, it changes nothing. `repair` keeps at
+  least one value that fits today; it does not promise that every value that fits today
+  still fits.
+- **`repair` changes nothing in a schema that is not all in one draft it knows.** It knows
+  draft-04, draft-06, draft-07, 2019-09 and 2020-12, by their exact addresses. If a part
+  has a `$schema` that names another draft than the root, or if any `$schema` is something
+  else, such as a dialect of your own, draft-03 or `http://json-schema.org/schema#`, all
+  of it is left for you, and the `MANUAL` line says what to do. `repair` used to read such
+  schemas as draft 2020-12 and could require a property that cannot have a value.
+  GenSON writes `http://json-schema.org/schema#` by default: put the address of your draft
+  there first, because validators do not agree on which draft that one is.
+- **`repair` looks inside tuples.** A schema built in Python can hold a tuple where JSON has
+  an array. `repair` skipped what was in it, and now returns a list there.
+- **`repair` reports `true` or `false` as the whole schema** as a place left for you, for
+  OpenAI and Cohere. `lint` had an error there, and `repair` said `manual_required=0`.
+- **Schemas with thousands of definitions no longer run out of memory.** The search for
+  reference loops needed 400 MB for a chain of 4,000 definitions, and now needs 2 MB.
+- **`repair` goes on until it finds nothing more to fix**, so a second run changes
+  nothing, unless the first one dropped a constraint: then a property it left as
+  impossible can have become possible.
+- **`repair` no longer edits two places when one Python object is used in both.**
+- **Every place has an entry of its own in the output.** `/` and `~` in a property name
+  are escaped in pointers, as JSON Pointer asks: a property `a/b` is now reported as
+  `#/properties/a~1b`. In the report of `repair`, an entry about closing an object names
+  the object, not its `additionalProperties`.
+- **`repair` no longer lists a change as lossy when nothing is lost**, for example when it
+  drops `uniqueItems: false`.
+- **A `required` that is not a list of strings is an error for every provider.**
+  It used to crash the OpenAI and Mistral checks or pass unnoticed, for example
+  `"required": true` on a property.
+- `doc_url` on every provider error points at the provider's own docs or code, not
+  at a third-party issue. The `required` check above cites the JSON Schema
+  reference.
+
+### Added
+- **Anthropic errors:** `additionalProperties: false` missing on an object;
+  `oneOf`; `not`; `multipleOf`; `anyOf` beside `type` or `properties`; nested or
+  conflicting `allOf`; objects or arrays in `enum` and `const`; external `$ref`;
+  recursion through `$defs`. Warnings: loops outside `$defs`, `anyOf` beside
+  other structural keywords, `nullable`.
+- **OpenAI errors:** root that is not an object, also when a root `$ref` leads to
+  something else; `anyOf` at the root; `oneOf`
+  outside array items; `allOf`, `not`, `if`, `then`, `else`, `dependentRequired`,
+  `dependentSchemas`; undocumented `format` values such as `uri`;
+  `uniqueItems: true`.
+- **Gemini warnings:** keywords the API ignores (lengths, property counts,
+  `uniqueItems`, `contains`, `allOf`), and `anyOf` or `oneOf` beside `type`.
+- **Cohere warnings:** regex anchors and lookarounds in `pattern`, and `format`
+  values outside the documented four.
+- `repair` says what each change costs, and for each place it left why and what to do
+  next: in `LOSSY` and `MANUAL` lines in the CLI, and as `lossy_reasons` and
+  `manual_reasons` in the report of the Python function. For example: "a value that
+  leaves out 'x' no longer fits".
+- New rule kinds for value-aware and structural checks, listed in
+  `CONTRIBUTING.md`. Existing kinds and rule files work as before.
+- `benchmarks/RESULTS-2026-12-21.md`: the same 50 schemas under the old and the
+  corrected rules. It is a static check against the providers' published rules. No
+  schema was sent to a provider.
+- `jsonschema` as a development dependency, used only by the tests of `repair`. The
+  package itself still has no dependencies.
+
+### Removed
+- `gemini-anyof-version-sensitive` and `gemini-open-dict-version-sensitive`.
+  Gemini's docs list both `anyOf` and schema-valued `additionalProperties` as
+  supported.
+
+### Known
+- **Name each provider and each file only once with `--live-verify`.** If you name one twice
+  and the two answers differ, the first answer can be missing from the report.
+- **We have never made a real provider call.** `--live-verify` was tested with simulated
+  answers only.
+
 ## [0.5.1] - 2026-10-24
 
 ### Changed
@@ -22,8 +162,9 @@ All notable changes to this project are documented here. The format follows
 - GitHub Action and pre-commit examples pinned to `v0.5.0` (was `v0.1.0`).
 - README links to `benchmarks/` and `schemafit/rules/` are absolute, so they
   resolve on the PyPI project page.
-- README notes that the 88% headline is the OpenAI strict-mode number, and
-  gives the Anthropic and Cohere numbers for teams not using strict mode.
+- README notes that the 88% headline, a static check against published rules, is
+  the OpenAI strict-mode number, and gives the numbers of the same check for
+  Anthropic and Cohere for teams not using strict mode.
 - New `docs/launch/`: Show HN draft and draft tag notes for this release.
 
 ## [0.5.0] - 2026-06-28

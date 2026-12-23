@@ -1,8 +1,17 @@
-# schemafit proof run — what it actually catches on 50 real LLM schemas
+# Static check of 50 public LLM schemas against published provider rules, June 2026
+
+> **Note, 2026-12-21:** several rules behind these numbers were wrong. The rerun
+> with corrected rules is in [RESULTS-2026-12-21.md](RESULTS-2026-12-21.md). Both
+> runs are static checks against the providers' published rules. No schema was sent
+> to a provider, so where the text below says that a provider would reject a schema or
+> that it does not work, read: the static check found an error. The text below is the
+> original. Only the title and the lines that start with "Static check" are new.
 
 *Run 2026-06-28 · schemafit v0.5.0 · 5 providers (OpenAI, Anthropic, Gemini, Mistral, Cohere)*
 
 ## TL;DR
+
+*Static check against the published rules as schemafit 0.5.0 had them. No schema was sent to a provider. "Rejected" and "work" below mean: the check found an error, or none.*
 
 - Took **50 real, public** LLM tool/structured-output JSON Schemas (not synthetic): 15 from OpenAI/Anthropic cookbooks & SDKs, 17 from agent frameworks (instructor, langchain, pydantic-ai, crewai, guidance, llama-index, lm-format-enforcer), 18 tool `inputSchema`s from official MCP servers. Every schema is provenance-linked to a raw source URL.
 - **44/50 (88%) would be REJECTED by at least one major provider's structured-output constraints.**
@@ -10,6 +19,8 @@
 - The single biggest culprit: **`additionalProperties`** (134 flags) — the field almost nobody sets, which OpenAI strict Structured Outputs *requires* to be `false`.
 
 ## Rejections by provider
+
+*Static check against the published rules as schemafit 0.5.0 had them. No schema was sent to a provider. "Would reject" means: at least one error in the check.*
 
 | Provider | Would reject (error) | Warn-only | Clean |
 |---|---|---|---|
@@ -24,6 +35,8 @@ OpenAI is the firm, best-documented case: strict Structured Outputs **require** 
 
 ## Portability — how many providers each schema breaks on
 
+*Static check against the published rules as schemafit 0.5.0 had them. No schema was sent to a provider. "Breaks" means: at least one error in the check.*
+
 | Errors on… | # schemas | % |
 |---|---|---|
 | 0 provider(s) | 6 | 12% |
@@ -33,6 +46,8 @@ OpenAI is the firm, best-documented case: strict Structured Outputs **require** 
 
 
 ## Most common violations (error severity)
+
+*Static check against the published rules as schemafit 0.5.0 had them. No schema was sent to a provider.*
 
 | Keyword | Flags |
 |---|---|
@@ -46,6 +61,8 @@ OpenAI is the firm, best-documented case: strict Structured Outputs **require** 
 | kind | 4 |
 
 
+
+*Static check against the published rules as schemafit 0.5.0 had them. No schema was sent to a provider.*
 
 | Rule | Flags |
 |---|---|

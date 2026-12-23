@@ -6,6 +6,7 @@ import json
 from urllib.parse import quote
 
 from . import __version__
+from .live import LiveResult
 from .model import Finding
 
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -36,7 +37,7 @@ def format_human(results: dict[str, list[Finding]]) -> str:
 
 
 def _results_payload(
-    results: dict[str, list[Finding]], live: dict[str, bool | None] | None = None
+    results: dict[str, list[Finding]], live: dict[str, LiveResult] | None = None
 ) -> dict:
     payload = {}
     for provider, findings in results.items():
@@ -45,7 +46,8 @@ def _results_payload(
             "findings": [f.to_dict() for f in findings],
         }
         if live is not None and provider in live:
-            entry["confirmed_by_provider"] = live[provider]
+            entry["confirmed_by_provider"] = live[provider].accepted
+            entry["live_verify"] = live[provider].to_dict()
         payload[provider] = entry
     return payload
 
@@ -56,7 +58,7 @@ def format_json(results: dict[str, list[Finding]]) -> str:
 
 def format_json_multi(
     all_results: dict[str, dict[str, list[Finding]]],
-    live: dict[str, dict[str, bool | None]] | None = None,
+    live: dict[str, dict[str, LiveResult]] | None = None,
 ) -> str:
     payload = {
         path: _results_payload(results, (live or {}).get(path))
@@ -156,11 +158,32 @@ def format_sarif(results: dict[str, list[Finding]], uri: str = "schema.json") ->
     return json.dumps(_sarif_doc(items), indent=2, sort_keys=True)
 
 
-def format_sarif_multi(all_results: dict[str, dict[str, list[Finding]]]) -> str:
-    """SARIF across multiple schema files (one run, file path per result)."""
+def format_sarif_multi(
+    all_results: dict[str, dict[str, list[Finding]]],
+    live: dict[str, dict[str, LiveResult]] | None = None,
+) -> str:
+    """SARIF across multiple schema files (one run, file path per result).
+
+    With ``live``, the run's property bag says per file and provider who was asked and
+    what came back. A clean schema has no result that could say it.
+    """
     items: list[tuple[str, Finding]] = []
     for path, results in all_results.items():
         uri = _sarif_uri(path)
         for findings in results.values():
             items.extend((uri, f) for f in findings)
-    return json.dumps(_sarif_doc(items), indent=2, sort_keys=True)
+    doc = _sarif_doc(items)
+    if live is not None:
+        doc["runs"][0]["properties"] = {
+            "live_verify": [
+                {
+                    "uri": _sarif_uri(path),
+                    "provider": provider,
+                    "confirmed_by_provider": result.accepted,
+                    **result.to_dict(),
+                }
+                for path, results in live.items()
+                for provider, result in results.items()
+            ]
+        }
+    return json.dumps(doc, indent=2, sort_keys=True)

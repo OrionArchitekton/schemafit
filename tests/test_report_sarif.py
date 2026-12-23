@@ -6,10 +6,13 @@ import json
 import pathlib
 import tomllib
 
+import pytest
+
 from schemafit import __version__
 from schemafit.cli import main
 from schemafit.linter import lint_multi
-from schemafit.report import format_sarif, format_sarif_multi
+from schemafit.live import LiveResult
+from schemafit.report import _sarif_uri, format_sarif, format_sarif_multi
 
 
 def test_runtime_version_matches_pyproject():
@@ -35,15 +38,15 @@ def test_sarif_is_valid_2_1_0_document():
 
 def test_sarif_bad_schema_has_error_result_with_ruleid_and_helpuri():
     results = lint_multi(
-        {"type": "object", "properties": {"n": {"type": "string", "minLength": 1}}}, ["anthropic"]
+        {"type": "object", "properties": {"n": {"type": "integer", "minimum": 1}}}, ["anthropic"]
     )
     run = json.loads(format_sarif(results, uri="order.json"))["runs"][0]
     assert run["results"], "expected at least one SARIF result"
-    r0 = next(r for r in run["results"] if r["ruleId"] == "anthropic-no-minLength")
+    r0 = next(r for r in run["results"] if r["ruleId"] == "anthropic-no-minimum")
     assert r0["level"] == "error"
     assert r0["message"]["text"]
     rule = run["tool"]["driver"]["rules"][r0["ruleIndex"]]
-    assert rule["id"] == "anthropic-no-minLength"
+    assert rule["id"] == "anthropic-no-minimum"
     assert rule["helpUri"].startswith("http")
     loc = r0["locations"][0]
     assert loc["logicalLocations"][0]["fullyQualifiedName"].startswith("#/")
@@ -67,10 +70,10 @@ def test_sarif_clean_schema_is_valid_with_empty_results():
     assert run["tool"]["driver"]["name"] == "schemafit"
 
 
-def test_sarif_warning_level_for_gemini_portability_warning():
-    # Gemini anyOf is a version-sensitive *warning* -> SARIF level "warning".
+def test_sarif_warning_level_for_gemini_ignored_keyword():
+    # Gemini ignores minLength: a *warning* -> SARIF level "warning".
     results = lint_multi(
-        {"type": "object", "properties": {"s": {"anyOf": [{"type": "string"}, {"type": "null"}]}}},
+        {"type": "object", "properties": {"s": {"type": "string", "minLength": 1}}},
         ["gemini"],
     )
     run = json.loads(format_sarif(results))["runs"][0]
@@ -142,22 +145,86 @@ def test_cli_format_sarif_preserves_exit_codes(tmp_path, capsys):
     assert json.loads(out2)["runs"][0]["results"] == []
 
 
-def test_sarif_drift_finding_includes_ruleid_and_doc_url(tmp_path, capsys):
-    """Drift case must produce SARIF with cohere-drift ruleId, and doc_url both
-    in rule helpUri and in the result's properties (for the specific drift finding).
-    """
-    drift_path = "fixtures/drift-mock-bad.json"
-    rc = main(["lint", drift_path, "--provider", "cohere", "--live-verify", "--format", "sarif"])
-    out = capsys.readouterr().out
+# --- --live-verify ---------------------------------------------------------------
+
+_CLEAN = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {"n": {"type": "string"}},
+    "required": ["n"],
+}
+
+
+def _sarif_run(tmp_path, capsys, schema, provider, *args):
+    path = tmp_path / "schema.json"
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    rc = main(["lint", str(path), "--provider", provider, "--format", "sarif", *args])
+    return rc, json.loads(capsys.readouterr().out)["runs"][0]
+
+
+def _inject(monkeypatch, **fields):
+    """Answer for the provider with a fixed result, as if a request had been sent."""
+    monkeypatch.setattr(
+        "schemafit.cli.verify_providers",
+        lambda schema, providers: {p: LiveResult(p, client=p, **fields) for p in providers},
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "rule_ids"),
+    [(_CLEAN, set()), ({**_CLEAN, "required": []}, {"openai-all-properties-required"})],
+)
+def test_sarif_says_that_nothing_was_sent_without_a_key(
+    monkeypatch, tmp_path, capsys, schema, rule_ids
+):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    rc, run = _sarif_run(tmp_path, capsys, schema, "openai,cohere", "--live-verify")
+    assert rc == (1 if rule_ids else 0)
+    assert rule_ids <= {r["ruleId"] for r in run["results"]}
+    assert not any("confirmed_by_provider" in r["properties"] for r in run["results"])
+    assert not any(r["properties"]["kind"] in ("drift", "live-rejection") for r in run["results"])
+    openai, cohere = run["properties"]["live_verify"]
+    assert openai == {
+        "uri": _sarif_uri(str(tmp_path / "schema.json")),
+        "provider": "openai",
+        "confirmed_by_provider": None,
+        "client": "mock",
+        "verdict": "not_sent",
+        "detail": "no request was sent to openai: OPENAI_API_KEY is not set",
+    }
+    assert (cohere["provider"], cohere["client"]) == ("cohere", "mock")
+
+
+def test_sarif_without_live_verify_has_no_live_block(tmp_path, capsys):
+    rc, run = _sarif_run(tmp_path, capsys, _CLEAN, "openai")
+    assert rc == 0
+    assert "properties" not in run
+
+
+def test_sarif_shows_a_request_error_and_the_message(monkeypatch, tmp_path, capsys):
+    detail = "HTTP 400: Invalid max_tokens"
+    _inject(monkeypatch, accepted=None, detail=detail, request_error=True)
+    rc, run = _sarif_run(tmp_path, capsys, _CLEAN, "anthropic", "--live-verify")
     assert rc == 1
-    doc = json.loads(out)
-    run = doc["runs"][0]
-    results = run["results"]
-    assert any(r.get("ruleId") == "cohere-drift" for r in results)
-    drift_res = next(r for r in results if r.get("ruleId") == "cohere-drift")
-    props = drift_res.get("properties", {})
-    assert props.get("doc_url", "").startswith("http")
-    rule_idx = drift_res["ruleIndex"]
-    rule = run["tool"]["driver"]["rules"][rule_idx]
-    assert rule.get("helpUri", "").startswith("http")
-    assert "cohere.com" in rule["helpUri"]
+    (result,) = run["results"]
+    assert (result["ruleId"], result["level"]) == ("anthropic-request-error", "error")
+    assert result["message"]["text"].endswith(detail)
+    assert "confirmed_by_provider" not in result["properties"]
+    (live,) = run["properties"]["live_verify"]
+    assert (live["verdict"], live["confirmed_by_provider"]) == ("request_error", None)
+    assert live["detail"] == detail
+
+
+def test_sarif_drift_finding_includes_ruleid_and_doc_url(monkeypatch, tmp_path, capsys):
+    """A provider refuses a schema the static check passed: a drift result, with the
+    doc_url both in the rule's helpUri and in the result's properties.
+    """
+    _inject(monkeypatch, accepted=False, detail="HTTP 400: injected refusal")
+    rc, run = _sarif_run(tmp_path, capsys, _CLEAN, "openai", "--live-verify")
+    assert rc == 1
+    (drift,) = run["results"]
+    assert drift["ruleId"] == "openai-drift"
+    assert drift["properties"]["confirmed_by_provider"] is False
+    assert drift["properties"]["doc_url"].startswith("https://developers.openai.com/")
+    rule = run["tool"]["driver"]["rules"][drift["ruleIndex"]]
+    assert rule["helpUri"] == drift["properties"]["doc_url"]

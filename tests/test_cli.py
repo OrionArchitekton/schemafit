@@ -61,7 +61,7 @@ def test_lint_multiple_files(tmp_path):
 
 
 def test_strict_flag_fails_on_warning(tmp_path, capsys):
-    # $ref is a Gemini warning; default lint passes, --strict fails.
+    # A recursive $ref is a Gemini warning; default lint passes, --strict fails.
     path = _write(tmp_path, {"type": "object", "properties": {"s": {"$ref": "#"}}})
     assert main(["lint", path, "--provider", "gemini"]) == 0
     capsys.readouterr()
@@ -72,15 +72,39 @@ def test_repair_command_writes_valid_output(tmp_path, capsys):
     schema = {
         "type": "object",
         "additionalProperties": False,
-        "properties": {"name": {"type": "string", "minLength": 1}},
-        "required": ["name"],
+        "properties": {"age": {"type": "integer", "minimum": 1}},
+        "required": ["age"],
     }
     path = _write(tmp_path, schema)
     out = tmp_path / "fixed.json"
     rc = main(["repair", path, "--provider", "anthropic", "--out", str(out)])
     assert rc == 0
     fixed = json.loads(out.read_text())
-    assert "minLength" not in fixed["properties"]["name"]
+    assert "minimum" not in fixed["properties"]["age"]
+
+
+def test_repair_says_why_it_left_something(tmp_path, capsys):
+    path = _write(tmp_path, {"type": "object", "minProperties": 1})
+    assert main(["repair", path, "--provider", "openai"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"type": "object", "minProperties": 1}
+    assert captured.err.splitlines()[-1] == (
+        "  MANUAL openai-additional-properties-false @ #: "
+        "'minProperties' is 1, and only 0 of the listed properties can be shown to have a value. "
+        "Next: list more properties or lower 'minProperties', then run repair again"
+    )
+
+
+def test_repair_says_what_each_change_costs(tmp_path, capsys):
+    schema = {"type": "object", "additionalProperties": False, "properties": {"a": {}}}
+    assert main(["repair", _write(tmp_path, schema), "--provider", "openai"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {**schema, "required": ["a"]}
+    assert captured.err.splitlines() == [
+        "repair: auto_fixed=1 lossy=1 manual_required=0",
+        "  LOSSY openai-all-properties-required @ #/properties/a: "
+        "a value that leaves out 'a' no longer fits",
+    ]
 
 
 def test_providers_command(capsys):
@@ -116,6 +140,9 @@ def test_demo_command_proof(capsys):
     assert rc == 0
     assert "PROOF_OK" in out
     assert "MULTI:" in out
+    # The demo asks no provider, so it must not speak for one.
+    assert "rejected" not in out
+    assert "breaks a published anthropic rule" in out
 
 
 def test_deeply_nested_schema_exits_2_not_traceback(tmp_path):

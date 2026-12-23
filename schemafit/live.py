@@ -1,23 +1,31 @@
-"""Optional ``--live-verify`` mode: confirm a schema against a live provider.
+"""Optional ``--live-verify`` mode: ask the provider itself about a schema.
 
-The default client is a **MOCK** that needs no network and no API key: it
-replays the static rule pack, so a schema with error-severity findings is
-"rejected" and a clean schema is "accepted". This makes ``--live-verify``
-deterministic and provable offline (the test suite + the Docker proof) while
-exercising exactly the code path a real provider call would.
+A request is sent ONLY when ``--live-verify`` is passed AND that provider's API key
+is present in the environment. Real calls use the standard library (``urllib``) so the
+core package stays dependency-free; the ``[live]`` optional-extra is reserved for
+provider SDKs. The real path is opt-in, never runs in default CI (no key is present
+there), and no key value is ever surfaced.
 
-A real provider client is used ONLY when ``--live-verify`` is passed AND that
-provider's API key is present in the environment. Real calls use the standard
-library (``urllib``) so the core package stays dependency-free; the ``[live]``
-optional-extra is reserved for provider SDKs. The real path is opt-in, never
-runs in default CI (no key is present there), and no key value is ever surfaced.
+Without a key, and for a provider that has no real client here (Mistral, Cohere), a
+**mock** client stands in. It sends nothing, so it confirms nothing and refuses
+nothing: it only says why no request was sent. The static findings stand on their own.
 
-Tri-state verdict (``LiveResult.accepted`` / ``Finding.confirmed_by_provider``):
+What a real call shows: whether one request carrying this schema was accepted, for one
+model, at that moment. An accepted request does not show that every keyword is
+enforced, that another model agrees, or that the output will be right. A 400 counts as
+a refusal of the schema only if the answer says so in a way the provider documents
+(:func:`names_the_schema`). Any other 400 is a request error.
 
-* ``True``  — the provider accepted the schema (confirmed compatible).
-* ``False`` — the provider rejected the schema (fail-closed: ``lint`` exits 1).
-* ``None``  — abstain: unverifiable (no key, rate-limited, network error).
-  Abstain is NOT a rejection (abstention != refutation) and never fails CI.
+``LiveResult.verdict``, and what it means for ``confirmed_by_provider``:
+
+* ``accepted``: the provider took the request. ``True``.
+* ``rejected``: the provider refused the schema. ``False``; ``lint`` exits 1.
+* ``request_error``: the provider refused the request (400) for another reason, or
+  without a reason a program can rely on. ``None``; ``lint`` exits 1, because a
+  verification that was asked for did not happen and will not without a change.
+* ``abstained``: any other status (auth, quota, server) or a network error. ``None``;
+  never fails CI.
+* ``not_sent``: the mock. ``None``; never fails CI.
 """
 
 from __future__ import annotations
@@ -28,8 +36,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-from .linter import PROVIDERS, has_errors, lint
-from .walk import walk
+from .linter import PROVIDERS
 
 # Env var holding each provider's API key. Only PRESENCE (never the value)
 # selects the real client; the value is used solely to authenticate the request.
@@ -40,18 +47,40 @@ PROVIDER_KEY_ENV: dict[str, str] = {
 }
 
 
+MOCK = "mock"  # the client name when no request is sent
+# How Google's JSON names the one kind of error detail that lists refused request fields.
+_BAD_REQUEST = "type.googleapis.com/google.rpc.BadRequest"
+
+
 @dataclass(frozen=True)
 class LiveResult:
     """The outcome of a live acceptance check for one (schema, provider)."""
 
     provider: str
-    accepted: bool | None  # True=accepted, False=rejected, None=abstain
+    accepted: bool | None  # True or False only from an answer by the provider
     client: str  # "mock" | "openai" | "anthropic" | "gemini"
     detail: str = ""
+    request_error: bool = False  # refused, but not known to be because of the schema
+
+    def __post_init__(self) -> None:
+        if self.accepted is None:
+            return
+        if self.client == MOCK:
+            raise ValueError("the mock sends nothing, so it cannot accept or refuse a schema")
+        if self.request_error:
+            raise ValueError("a request error says nothing about the schema")
 
     @property
     def verdict(self) -> str:
-        return {True: "accepted", False: "rejected", None: "abstain"}[self.accepted]
+        if self.client == MOCK:
+            return "not_sent"
+        if self.request_error:
+            return "request_error"
+        return {True: "accepted", False: "rejected", None: "abstained"}[self.accepted]
+
+    def to_dict(self) -> dict[str, str]:
+        """The ``live_verify`` block of the JSON and SARIF reports."""
+        return {"client": self.client, "verdict": self.verdict, "detail": self.detail}
 
 
 class ProviderClient:
@@ -65,26 +94,17 @@ class ProviderClient:
 
 
 class MockProviderClient(ProviderClient):
-    """Deterministic, network-free stand-in.
+    """Stands in when no request can be sent. It asks nobody, so its answer is always
+    ``None`` with the reason. The static findings are reported without it."""
 
-    Models provider acceptance with the static rule pack: a schema with any
-    error-severity finding is rejected, otherwise accepted. Used by the tests
-    and the Docker proof so ``--live-verify`` is provable with no key/network.
+    name = MOCK
 
-    Additionally models the deferred cohere caveat for regex anchors inside
-    pattern (pure function, no env/filename hacks).
-    """
-
-    name = "mock"
+    def __init__(self, reason: str = "real calls are switched off") -> None:
+        self._reason = reason
 
     def verify(self, schema: object, provider: str) -> LiveResult:
-        rejected = has_errors(lint(schema, provider)) or live_modeled_rejects(schema, provider)
-        return LiveResult(
-            provider=provider,
-            accepted=not rejected,
-            client="mock",
-            detail="modeled from the static rule pack (no network, no key)",
-        )
+        detail = f"no request was sent to {provider}: {self._reason}"
+        return LiveResult(provider, None, MOCK, detail)
 
 
 def resolve_drift_doc_url(pack: dict) -> str:
@@ -95,77 +115,108 @@ def resolve_drift_doc_url(pack: dict) -> str:
     return ""
 
 
-def _regex_has_anchor(pat: str) -> bool:
-    """True if ``pat`` uses a start/end anchor (``^``/``$``) or a lookaround
-    (``(?=``/``(?!``/``(?<=``/``(?<!``) as a *regex token*.
+def names_the_schema(provider: str, error: dict) -> bool:
+    """Whether the ``error`` object of a 400 says that the schema is what was refused.
 
-    Escaped literals (``\\^``, ``\\$``) and characters inside a class (``[$]``,
-    ``[^a]``) are ordinary literals, not anchors, and must not match — scanning the
-    raw string for any ``^``/``$`` byte (the prior behaviour) false-rejected them.
+    Only signals that the provider documents count. When in doubt the answer is no, and
+    the caller reports a request error with the provider's message.
+
+    * OpenAI: ``error.code`` is ``invalid_json_schema``. The structured outputs guide
+      checks for this code after sending an unsupported schema, in its examples for the
+      Responses API. The probe uses Chat Completions, for which the guide shows no error
+      body. The type ``invalid_request_error`` "alone doesn't identify the cause".
+      ``error.param`` names a request field, and ``response_format`` holds more than the
+      schema, so it does not count either.
+      https://developers.openai.com/api/docs/guides/structured-outputs
+      https://developers.openai.com/api/docs/guides/error-codes
+    * Gemini: a ``google.rpc.BadRequest`` detail with a field violation *inside* the
+      schema that was sent. ``field`` is "a path that leads to a field in the request
+      body". The path of the schema field itself is not enough: a model without JSON
+      Schema support could be refused with it. The Gemini pages only say that a schema
+      over the limits gets a ``400 INVALID_ARGUMENT``, and an invalid API key gets the
+      same status.
+      https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto
+      https://aistudio.google.com/docs/structured-output
+      https://aistudio.google.com/docs/api-errors?generate-content=true
+    * Anthropic: never. It documents no way for a program to tell. A refused schema is a
+      400 ``invalid_request_error`` like a spend limit or a bad parameter, none of the
+      documented error codes is about an invalid schema, and of the message the API
+      reference says "Its wording can change, so don't match on it". That includes the
+      one documented text, "Schema is too complex for compilation."
+      https://platform.claude.com/docs/en/api/errors
+      https://platform.claude.com/docs/en/api/$shared
+      https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules
     """
-    i, n, in_class = 0, len(pat), False
-    while i < n:
-        c = pat[i]
-        if c == "\\":  # escaped: the next char is a literal, skip both
-            i += 2
-            continue
-        if in_class:
-            if c == "]":
-                in_class = False
-            i += 1
-            continue
-        if c == "[":
-            in_class = True
-            i += 1
-            continue
-        if c in "^$":  # unescaped and outside a class -> a true anchor
-            return True
-        if pat.startswith(("(?=", "(?!", "(?<=", "(?<!"), i):  # lookaround
-            return True
-        i += 1
+    if provider == "openai":
+        return error.get("code") == "invalid_json_schema"
+    if provider == "gemini":
+        return any(_is_inside_gemini_schema(field) for field in _violated_fields(error))
     return False
 
 
-def live_modeled_rejects(schema: object, provider: str) -> bool:
-    """Pure: for cohere, reject schemas with regex anchors (^ $ (?= (?! ) inside any 'pattern'.
-    This models the deferred caveat in the cohere pack doc (not yet enforced by static rules).
+def _violated_fields(error: dict) -> list[str]:
+    """The request fields a Google error names, whatever shape the details have.
 
-    Only ``pattern`` in a real JSON Schema *subschema* position counts — found via the
-    schema-aware ``walk`` traversal, which descends keyword positions (properties,
-    items, $defs, allOf, ...) but never into data/annotation values (default, const,
-    enum, examples, custom metadata). A ``pattern`` string buried in such data is not
-    a schema constraint and must not synthesize a cohere-drift rejection.
+    ``@type`` says what a detail is, and only a ``google.rpc.BadRequest`` has documented
+    ``fieldViolations``.
     """
-    if provider != "cohere":
-        return False
-    if not isinstance(schema, dict):
-        return False
+    details = error.get("details")
+    found = []
+    for detail in details if isinstance(details, list) else []:
+        if not isinstance(detail, dict) or detail.get("@type") != _BAD_REQUEST:
+            continue
+        violations = detail.get("fieldViolations")
+        for violation in violations if isinstance(violations, list) else []:
+            field = violation.get("field") if isinstance(violation, dict) else None
+            if isinstance(field, str):
+                found.append(field)
+    return found
 
-    for _ptr, node, _ctx in walk(schema):
-        pat = node.get("pattern")
-        if isinstance(pat, str) and _regex_has_anchor(pat):
-            return True
-    return False
+
+def _is_inside_gemini_schema(field: str) -> bool:
+    # Google documents camelCase for JSON; reports also show snake_case.
+    path = field.replace("_", "").lower()
+    return path.startswith(
+        ("generationconfig.responsejsonschema.", "generationconfig.responsejsonschema[")
+    )
 
 
-def interpret_response(status: int, body: str = "") -> bool | None:
-    """Map a provider HTTP status to a tri-state acceptance verdict.
+def _read_error(body: str) -> tuple[dict, str]:
+    """The error object in the body of a 400 and the message to show. The body can be
+    anything, also empty or not JSON; then the object is empty and its text is shown."""
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict):
+        data = {}
+    error = data.get("error")
+    fields = error if isinstance(error, dict) else {}
+    for message in (fields.get("message"), error, data.get("message"), body[:200]):
+        if isinstance(message, str) and message.strip():
+            return fields, " ".join(message.split())
+    return fields, "the answer has no message"
+
+
+def interpret_response(provider: str, status: int, body: str = "") -> LiveResult:
+    """Turn a provider's HTTP answer into a result.
 
     Pure and unit-tested, so the real client's *decision logic* is covered even
     though the network round-trip cannot run without a key.
 
-    * ``2xx``                      -> accepted (True)
-    * ``400`` (schema/invalid req) -> rejected (False)
-    * ``401``/``403``/``429``/``5xx``/other -> abstain (None): NOT a refutation
+    * ``2xx`` -> accepted
+    * ``400`` -> rejected if the answer names the schema, else a request error
+    * ``401``/``403``/``429``/``5xx``/other -> abstain: NOT a refutation
     """
     if 200 <= status < 300:
-        return True
-    if status == 400:
-        # A 400 on a structured-output request is the provider rejecting the
-        # schema itself. Auth/quota failures are 401/403/429, not 400 — those
-        # abstain rather than masquerade as a schema rejection.
-        return False
-    return None
+        return LiveResult(provider, True, provider, f"HTTP {status}")
+    if status != 400:
+        return LiveResult(provider, None, provider, f"HTTP {status}")
+    error, message = _read_error(body)
+    detail = f"HTTP 400: {message}"
+    if names_the_schema(provider, error):
+        return LiveResult(provider, False, provider, detail)
+    return LiveResult(provider, None, provider, detail, request_error=True)
 
 
 def _build_request(provider: str, schema: object) -> tuple[str, dict, dict]:
@@ -194,14 +245,15 @@ def _build_request(provider: str, schema: object) -> tuple[str, dict, dict]:
     elif provider == "anthropic":
         endpoint = "https://api.anthropic.com/v1/messages"
         payload = {
-            "model": os.environ.get("SCHEMAFIT_ANTHROPIC_MODEL", "claude-3-5-haiku-latest"),
+            "model": os.environ.get("SCHEMAFIT_ANTHROPIC_MODEL", "claude-haiku-5-5"),
             "max_tokens": 1,
             "messages": [{"role": "user", "content": "schemafit live-verify probe"}],
-            "tools": [{"name": "schemafit_probe", "input_schema": schema}],
+            # The limits the rules describe apply to strict tools only.
+            "tools": [{"name": "schemafit_probe", "strict": True, "input_schema": schema}],
         }
         headers = {
             "x-api-key": key,
-            "anthropic-version": "2023-06-01",
+            "anthropic-version": "2026-10-21",
             "Content-Type": "application/json",
         }
     elif provider == "gemini":
@@ -211,7 +263,10 @@ def _build_request(provider: str, schema: object) -> tuple[str, dict, dict]:
         )
         payload = {
             "contents": [{"role": "user", "parts": [{"text": "schemafit live-verify probe"}]}],
-            "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema},
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseJsonSchema": schema,
+            },
         }
         headers = {"Content-Type": "application/json", "x-goog-api-key": key}
     else:  # defensive: PROVIDERS gained an entry without a real client
@@ -222,8 +277,8 @@ def _build_request(provider: str, schema: object) -> tuple[str, dict, dict]:
 class RealHTTPClient(ProviderClient):
     """Env-key-gated real client using stdlib ``urllib`` (no third-party dep).
 
-    Sends a minimal structured-output request carrying the schema and maps the
-    HTTP status via :func:`interpret_response`. Opt-in only; never invoked in
+    Sends a minimal structured-output request carrying the schema and reads the
+    answer via :func:`interpret_response`. Opt-in only; never invoked in
     default CI. Transport errors abstain (``None``) so a flaky network never
     masquerades as a provider rejection.
     """
@@ -242,7 +297,11 @@ class RealHTTPClient(ProviderClient):
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
                 return resp.status, resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read().decode("utf-8", "replace")
+            # The status is known by now. It stays the answer if the body gets lost.
+            try:
+                return exc.code, exc.read().decode("utf-8", "replace")
+            except Exception as lost:
+                return exc.code, f"the answer could not be read ({type(lost).__name__})"
 
     def verify(self, schema: object, provider: str) -> LiveResult:  # pragma: no cover - network
         try:
@@ -255,37 +314,24 @@ class RealHTTPClient(ProviderClient):
             detail = f"abstain: transport error ({type(exc).__name__})"
             return LiveResult(provider, None, provider, detail)
 
-        detail = f"HTTP {status}"
-        if status == 400 and body:
-            # Surface the provider's own error message for debugging instead of a
-            # bare "HTTP 400". Best-effort; a parse failure falls back to a snippet.
-            try:
-                data = json.loads(body)
-                err = data.get("error") if isinstance(data, dict) else None
-                if isinstance(err, dict) and isinstance(err.get("message"), str):
-                    detail = f"HTTP 400: {err['message']}"
-                elif isinstance(err, str):
-                    detail = f"HTTP 400: {err}"
-                elif isinstance(data, dict) and isinstance(data.get("message"), str):
-                    detail = f"HTTP 400: {data['message']}"
-                else:
-                    detail = f"HTTP 400: {body[:200]}"
-            except (ValueError, AttributeError):
-                detail = f"HTTP 400: {body[:200]}"
-
-        return LiveResult(provider, interpret_response(status, body), provider, detail)
+        return interpret_response(provider, status, body)
 
 
 def get_client(provider: str, *, allow_real: bool = True) -> ProviderClient:
     """Return the real client when the provider key is in the environment (and
-    real calls are allowed), else the deterministic mock.
+    real calls are allowed), else the mock, which sends nothing and says why.
 
     Selection reads only key PRESENCE, never the value. ``allow_real=False``
-    forces the mock — used by tests and any hermetic context.
+    forces the mock, for tests and any hermetic context.
     """
-    if allow_real and os.environ.get(PROVIDER_KEY_ENV.get(provider, "")):
-        return RealHTTPClient(provider)
-    return MockProviderClient()
+    if not allow_real:
+        return MockProviderClient()
+    env_var = PROVIDER_KEY_ENV.get(provider)
+    if env_var is None:
+        return MockProviderClient(f"schemafit has no live client for {provider}")
+    if not os.environ.get(env_var):
+        return MockProviderClient(f"{env_var} is not set")
+    return RealHTTPClient(provider)
 
 
 def verify_providers(

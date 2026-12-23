@@ -20,10 +20,11 @@ class Finding:
         reason: human-readable explanation.
         severity: "error" (fails CI) or "warning".
         doc_url: primary-source link documenting the constraint.
-        confirmed_by_provider: tri-state result of an optional ``--live-verify``
-            call. True if a live provider call confirmed the rejection, False if
-            the provider unexpectedly accepted it, None if not live-verified or
-            the call abstained (no key / rate-limited / network error). None on
+        confirmed_by_provider: what the provider said about the whole schema in an
+            optional ``--live-verify`` call, repeated on each finding. It is not about
+            this one rule. True if the provider accepted a request with the schema,
+            False if it refused the schema, None if no provider said either (not
+            live-verified, no key, request error, rate-limited, network error). None on
             the default static path, so serialization stays backward-compatible.
     """
 
