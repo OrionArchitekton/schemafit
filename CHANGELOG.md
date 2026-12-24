@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows
   report, and if it was the provider that was named twice, the exit code was 0.
 - **SARIF calls a file named `stdin` `./stdin`.** Standard input keeps the name `stdin`. Both
   had it before, so their findings could not be told apart.
+- **The benchmark script takes `true` and `false` as schemas**, and stops if a report is
+  about another file than asked for or does not fit the exit code.
 
 ## [0.6.0] - 2026-12-23
 
