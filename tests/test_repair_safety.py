@@ -767,8 +767,17 @@ def _with_tuples(value: object) -> object:
     return tuple(map(_with_tuples, value)) if isinstance(value, list) else value
 
 
-# Each one goes wrong, or is left for no reason, if repair does not look into the tuple.
+# Each one goes wrong, or is left for no reason, if lint or repair does not look into the
+# tuple.
 TUPLES = {
+    "a tuple in type": {"type": ["object", "null"], "properties": {"a": STRING}},
+    "a tuple in anyOf": _closed({"v": {"anyOf": [_open(), {"type": "null"}]}}),
+    "a tuple in oneOf": _closed({"v": {"oneOf": [_open(), {"type": "null"}]}}),
+    "a tuple in items": _closed({"v": {"type": "array", "items": [_open()]}}),
+    "an empty tuple in required": _open({"a": STRING}),
+    "a tuple as a value": _closed({"v": {"enum": [[1, 2], "a"]}, "w": {"const": [1]}}),
+    "types that share nothing": {"allOf": [{"type": ["string"]}, {"type": "integer"}]},
+    "a choice in allOf": {"allOf": [{"anyOf": [STRING]}, STRING]},
     "a tuple in allOf": {"allOf": [NOT_A], "$defs": {"A": {"minimum": 5}}},
     "a tuple in enum": _closed({"v": {**STRING, "enum": ["a", "b"]}}),
     "a tuple in required": _open({"a": STRING, "b": STRING}, ("a",)),
@@ -782,6 +791,7 @@ def test_a_tuple_in_a_schema_is_an_array(name):
     tupled = _with_tuples(schema)
     before = copy.deepcopy(tupled)
     for provider in PROVIDERS:
+        assert lint(tupled, provider) == lint(schema, provider), provider
         assert repair(tupled, provider) == repair(schema, provider), provider
         assert tupled == before  # a tuple and a list are never equal
 

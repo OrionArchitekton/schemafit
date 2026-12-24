@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
 - **Input that is not UTF-8 gives a clear message and exit code 2**, for `lint` and `repair`,
   from a file or from standard input. It ended in a traceback and exit code 1, which means
   that the schema has an error.
+- **`lint` looks inside tuples**, as `repair` does since 0.6.0. A schema built in Python can
+  hold a tuple where JSON has an array. `lint` skipped what was in it, called a `required`
+  that is a tuple malformed, and so could miss errors or report one that is none.
 - **The benchmark script takes `true` and `false` as schemas**, and stops if a report is
   about another file than asked for or does not fit the exit code.
 
