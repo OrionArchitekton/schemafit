@@ -402,6 +402,29 @@ def test_a_request_error_is_visible_in_the_terminal(monkeypatch, tmp_path, capsy
     assert "drift" not in out.lower()
 
 
+@pytest.mark.parametrize(("files", "times"), [(1, 2), (2, 1)], ids=["provider", "file"])
+def test_what_is_named_twice_is_asked_once(monkeypatch, tmp_path, capsys, files, times):
+    """The second answer used to replace the first, so a refusal could end in exit code 0."""
+    answers = iter([400, 200])
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-key")
+    monkeypatch.setattr(RealHTTPClient, "_request", lambda *_args: (next(answers), "{}"))
+    argv = ["lint", *[_write(tmp_path, _GOOD)] * files, "--live-verify"]
+    rc = main([*argv, "--provider", ",".join(["anthropic"] * times)])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert next(answers) == 200  # nobody asked for it
+    assert out.startswith("[anthropic] FAIL: 1 error(s)")
+    assert out.count("LIVE-VERIFY") == 1
+
+
+def test_verify_providers_asks_each_provider_once(monkeypatch):
+    sent = _fake_provider(monkeypatch, 200, b"{}")
+    assert list(verify_providers(_GOOD, ["anthropic", "openai", "anthropic"])) == [
+        "anthropic", "openai"
+    ]
+    assert len(sent) == 1
+
+
 def test_each_schema_and_provider_keeps_its_own_verdict(monkeypatch, tmp_path, capsys):
     """One key is set: that provider answers, the others stay with the mock."""
     answers = iter([(200, {}), (400, _openai("Invalid max_tokens"))])

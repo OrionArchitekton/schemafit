@@ -46,7 +46,7 @@ def _load_schema(path: str) -> object:
 
 
 def _parse_providers(spec: str) -> list[str]:
-    provs = [p.strip() for p in spec.split(",") if p.strip()]
+    provs = list(dict.fromkeys(p.strip() for p in spec.split(",") if p.strip()))
     if not provs:
         raise SystemExit("error: --provider requires at least one provider")
     for p in provs:
@@ -110,7 +110,8 @@ def cmd_lint(args: argparse.Namespace) -> int:
     all_results: dict[str, dict] = {}
     live_all: dict[str, dict[str, LiveResult]] = {}
     overall_fail = False
-    for path in args.schemas:
+    paths = list(dict.fromkeys(args.schemas))  # asking twice could give two answers
+    for path in paths:
         try:
             schema = _load_schema(path)
             results = lint_multi(schema, providers)
@@ -155,7 +156,7 @@ def cmd_lint(args: argparse.Namespace) -> int:
         overall_fail = overall_fail or failed
 
         if args.format == "human":
-            if len(args.schemas) > 1:
+            if len(paths) > 1:
                 print(f"== {path} ==")
             print(report.format_human(results))
             if live_results is not None and live_verify:
