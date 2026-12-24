@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
+
+import pytest
 
 from schemafit.cli import main
 
@@ -143,6 +146,22 @@ def test_demo_command_proof(capsys):
     # The demo asks no provider, so it must not speak for one.
     assert "rejected" not in out
     assert "breaks a published anthropic rule" in out
+
+
+@pytest.mark.parametrize("command", ["lint", "repair"])
+@pytest.mark.parametrize("encoding", ["latin-1", "utf-16"])
+def test_input_that_is_not_utf_8_exits_2(monkeypatch, tmp_path, capsys, command, encoding):
+    """Exit code 1 would say that the schema has an error."""
+    data = '{"type": "object", "description": "caf\u00e9"}'.encode(encoding)
+    path = tmp_path / "schema.json"
+    path.write_bytes(data)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+    for name in (str(path), "-"):
+        assert main([command, name, "--provider", "openai"]) == 2
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert err.startswith(f"error: cannot read schema {name!r}: not UTF-8 text: ")
+        assert len(err.splitlines()) == 1
 
 
 def test_deeply_nested_schema_exits_2_not_traceback(tmp_path):

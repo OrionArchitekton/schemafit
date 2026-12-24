@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format follows
   report, and if it was the provider that was named twice, the exit code was 0.
 - **SARIF calls a file named `stdin` `./stdin`.** Standard input keeps the name `stdin`. Both
   had it before, so their findings could not be told apart.
+- **Input that is not UTF-8 gives a clear message and exit code 2**, for `lint` and `repair`,
+  from a file or from standard input. It ended in a traceback and exit code 1, which means
+  that the schema has an error.
 - **The benchmark script takes `true` and `false` as schemas**, and stops if a report is
   about another file than asked for or does not fit the exit code.
 

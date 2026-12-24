@@ -45,6 +45,14 @@ def _load_schema(path: str) -> object:
         return json.load(fh)
 
 
+_UNREADABLE = (OSError, json.JSONDecodeError, UnicodeDecodeError)
+
+
+def _say_unreadable(path: str, exc: Exception) -> None:
+    what = "not UTF-8 text: " if isinstance(exc, UnicodeDecodeError) else ""
+    print(f"error: cannot read schema {path!r}: {what}{exc}", file=sys.stderr)
+
+
 def _parse_providers(spec: str) -> list[str]:
     provs = list(dict.fromkeys(p.strip() for p in spec.split(",") if p.strip()))
     if not provs:
@@ -115,8 +123,8 @@ def cmd_lint(args: argparse.Namespace) -> int:
         try:
             schema = _load_schema(path)
             results = lint_multi(schema, providers)
-        except (OSError, json.JSONDecodeError) as exc:
-            print(f"error: cannot read schema {path!r}: {exc}", file=sys.stderr)
+        except _UNREADABLE as exc:
+            _say_unreadable(path, exc)
             return 2
         except RecursionError:
             print(f"error: schema {path!r} is too deeply nested to lint safely", file=sys.stderr)
@@ -180,8 +188,8 @@ def cmd_repair(args: argparse.Namespace) -> int:
     try:
         schema = _load_schema(args.schema)
         fixed, rep = repair(schema, args.provider)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"error: cannot read schema {args.schema!r}: {exc}", file=sys.stderr)
+    except _UNREADABLE as exc:
+        _say_unreadable(args.schema, exc)
         return 2
     except RecursionError:
         print(
