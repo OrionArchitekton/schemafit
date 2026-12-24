@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - unreleased
+
+### Fixed
+- **`repair` no longer slows down on many definitions that point at each other.** This was
+  new in 0.6.0. A chain of 800 definitions took about 5 seconds if it was not listed in
+  order, and about a minute if it ended in something left for you, such as an optional
+  string with a `pattern`. Both now take 0.03 seconds. The results are the same as in 0.6.0.
+
 ## [0.6.0] - 2026-12-23
 
 Every rule was checked against the provider's own documentation. Several were

@@ -39,7 +39,16 @@ import re
 
 from .linter import required_names
 from .model import Finding
-from .refs import DEFS_KEYS, anchors_of, in_place, inside, local_target, recursive_refs, uses
+from .refs import (
+    DEFS_KEYS,
+    anchors_of,
+    in_place,
+    inside,
+    local_target,
+    parts_of,
+    recursive_refs,
+    targets_first,
+)
 from .walk import escape, unescape, walk
 
 # Keywords that say something more about the value the schema beside them describes, with
@@ -205,7 +214,10 @@ class Safety:
         nodes = list(walk(root))
         self._nodes = {pointer: node for pointer, node, _ctx in nodes}
         draft = _draft_of(self._nodes.get("#", {}), _THIS_DRAFT)
-        self._older_draft = draft != _THIS_DRAFT
+        # True if this draft reads an array in the schema differently.
+        self._older_arrays = draft != _THIS_DRAFT and any(
+            _array_keyword_that_changed(node) for node in self._nodes.values()
+        )
         # Set if nothing can be shown to be safe, whatever the place.
         self._unread = self._why_not_one_draft(draft)
         if self._unread:
@@ -240,6 +252,7 @@ class Safety:
         if self._unread:
             return
 
+        self._parts = parts_of(self._nodes)
         self._inverted = self._reached_from(
             {
                 f"{pointer}/{key}": (key, pointer)
@@ -397,9 +410,10 @@ class Safety:
                 "write it as one, for example {'type': 'string'}",
             )
         if not self._has_example(pointer, name, properties[name]):
-            for at in self._reached_from({f"{pointer}/properties/{escape(name)}": ("", "")}):
+            start = {f"{pointer}/properties/{escape(name)}": ("", "")}
+            for at in self._reached_from(start) if self._older_arrays else ():
                 key = _array_keyword_that_changed(self._nodes[at])
-                if self._older_draft and key and "array" not in self._examples.get(at, ()):
+                if key and "array" not in self._examples.get(at, ()):
                     return _next(
                         f"{key!r} at {at} is read differently in the draft that '$schema' names, "
                         "and repair reads every schema as draft 2020-12",
@@ -416,17 +430,23 @@ class Safety:
         return bool(self._types_at(schema, f"{pointer}/properties/{escape(name)}", self._examples))
 
     def _reached_from(self, starts: dict[str, _Origin]) -> dict[str, _Origin]:
-        """Every subschema ``starts`` apply, inside them or through references."""
+        """Every subschema ``starts`` apply, inside them or through references.
+
+        Looks at no place twice, and only at what a start leads to.
+        """
         reached: dict[str, _Origin] = {}
         todo = list(starts.items())
         for start, origin in todo:  # grows while it runs
-            if start in reached:
-                continue
-            for pointer in self._nodes:
-                if pointer not in reached and uses(start, pointer):
+            inside_it = [start]
+            while inside_it:
+                pointer = inside_it.pop()
+                if pointer in reached:
+                    continue  # and so is all that is in it
+                if pointer in self._nodes:  # not so for a list, such as ``oneOf``
                     reached[pointer] = origin
                     if pointer in self._targets:
                         todo.append((self._targets[pointer], origin))
+                inside_it += reversed(self._parts.get(pointer, ()))
         return reached
 
     def _find_examples(self) -> dict[str, frozenset[str]]:
@@ -434,17 +454,26 @@ class Safety:
 
         An example has every listed property and no other, so closing objects and
         requiring properties never invalidates it. Starts from nothing and only adds
-        what follows, so a schema that needs itself never gets an example.
+        what follows, so a schema that needs itself never gets an example. What follows
+        does not depend on the order. Going from the last target back, only a loop makes it
+        necessary to look at a place again.
         """
+        leads_to = {pointer: [*self._parts.get(pointer, ())] for pointer in self._nodes}
+        for pointer, target in self._targets.items():
+            leads_to[pointer].append(target)
+        needed_by: dict[str, list[str]] = {pointer: [] for pointer in self._nodes}
+        for pointer, places in leads_to.items():
+            for place in places:
+                needed_by[place].append(pointer)
+
         examples: dict[str, frozenset[str]] = {}
-        order, grew = list(self._nodes.items()), True
-        while grew:
-            grew = False
-            order.reverse()  # children mostly come after their parents
-            for pointer, node in order:
-                found = self._types_with_an_example(pointer, node, examples)
-                if found != examples.get(pointer, frozenset()):
-                    examples[pointer], grew = found, True
+        todo = dict.fromkeys(reversed(targets_first(leads_to)))
+        while todo:
+            pointer, _ = todo.popitem()
+            found = self._types_with_an_example(pointer, self._nodes[pointer], examples)
+            if found != examples.get(pointer, frozenset()):
+                examples[pointer] = found
+                todo.update(dict.fromkeys(needed_by[pointer]))
         return examples
 
     def _types_at(
@@ -495,7 +524,7 @@ class Safety:
             return False
         if size <= 0:
             return True
-        if self._older_draft and _array_keyword_that_changed(node):
+        if self._older_arrays and _array_keyword_that_changed(node):
             return False
         if not isinstance(first, list) or (size > 1 and node.get("uniqueItems", False)):
             return False

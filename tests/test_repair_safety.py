@@ -10,6 +10,7 @@ import enum
 import json
 import random
 import sys
+import time
 from collections import OrderedDict
 from decimal import Decimal
 
@@ -599,29 +600,90 @@ def test_a_property_called_schema_names_no_draft():
     assert report["manual_reasons"] == {} and fixed["required"] == ["$schema", "v"]
 
 
+def _calls(function, *args: object) -> int:
+    """How many functions a call runs, which is the same on every machine."""
+    count = 0
+
+    def counted(_frame, event, _arg):
+        nonlocal count
+        count += event == "call"
+
+    sys.setprofile(counted)
+    try:
+        function(*args)
+    finally:
+        sys.setprofile(None)
+    return count
+
+
 @pytest.mark.parametrize("root", [None, _DRAFT_7])
 def test_the_work_grows_with_the_schema_and_not_with_its_square(root):
-    """Counts function calls, which are the same on every machine."""
-
     def calls(size: int) -> int:
         names = [f"D{i}" for i in range(size)]
         part = {"$schema": _DRAFT_7, "definitions": {name: _open({"q": STRING}) for name in names}}
         schema = _open({"w": STRING}, **{"$defs": {"D": part}})
         schema |= {"$schema": root} if root else {}
-        count = 0
-
-        def counted(_frame, event, _arg):
-            nonlocal count
-            count += event == "call"
-
-        sys.setprofile(counted)
-        try:
-            Safety(schema)
-        finally:
-            sys.setprofile(None)
-        return count
+        return _calls(Safety, schema)
 
     assert calls(800) < 2.5 * calls(400)
+
+
+# ``repair`` can work out a value for the first, and leaves the second for a person.
+_LAST = {"plain": STRING, "pattern": {**STRING, "pattern": "^a"}}
+
+
+def _long_chain(size: int, mixed: bool, last: str) -> dict:
+    """Definitions that each lead to the next one, listed in that order or not."""
+    parts = [_open({"n": {"$ref": f"#/$defs/D{i + 1}"}}) for i in range(size - 1)] + [_LAST[last]]
+    defs = [(f"D{i}", part) for i, part in enumerate(parts)]
+    if mixed:
+        random.Random(1).shuffle(defs)
+    return _open({"r": {"$ref": "#/$defs/D0"}}, **{"$defs": dict(defs)})
+
+
+@pytest.mark.parametrize("last", _LAST)
+@pytest.mark.parametrize("mixed", [False, True], ids=["in order", "mixed"])
+def test_a_chain_of_400_definitions_is_repaired_in_half_a_second(mixed, last):
+    """0.6.0 needed one to eight seconds, except for a plain chain in order."""
+    schema = _long_chain(400, mixed, last)
+    start = time.process_time()
+    _fixed, report = repair(schema, "openai")
+    took = time.process_time() - start
+    assert len(report["manual_required"]) == (400 if last == "pattern" else 0)
+    assert took < 0.5
+
+
+@pytest.mark.parametrize("draft", [_DRAFT_2020, _DRAFT_7])
+@pytest.mark.parametrize("last", _LAST)
+@pytest.mark.parametrize("mixed", [False, True], ids=["in order", "mixed"])
+def test_the_work_for_a_chain_grows_with_its_length(mixed, last, draft):
+    def calls(size: int) -> int:
+        return _calls(repair, {"$schema": draft, **_long_chain(size, mixed, last)}, "openai")
+
+    assert calls(200) < 2.5 * calls(100)
+
+
+@pytest.mark.parametrize("names", ["ab", "ba"])
+def test_an_example_is_found_in_a_loop_wherever_the_search_begins(names):
+    def array_of(name: str) -> dict:
+        return {"type": "array", "minItems": 1, "items": {"$ref": f"#/$defs/{name}"}}
+
+    defs = {"a": {"anyOf": [STRING, array_of("b")]}, "b": array_of("a")}
+    schema = _closed(
+        {name: {"$ref": f"#/$defs/{name}"} for name in names},
+        **{"$defs": {name: defs[name] for name in names}},
+    )
+    assert repair(schema, "openai")[0]["required"] == list(names)
+
+
+def test_the_reason_names_the_first_array_that_an_older_draft_reads_differently():
+    pair = {"type": "array", "minItems": 1, "items": [STRING]}
+    inner = _closed({"a": STRING, "b": pair, "c": pair}, ("a", "b", "c"))
+    schema = {"$schema": _DRAFT_7, **_closed({"v": inner, "w": {"$ref": "#/properties/v"}})}
+    reasons = repair(schema, "openai")[1]["manual_reasons"].values()
+    assert [reason.split(" is read")[0] for reason in reasons] == [
+        "'items' at #/properties/v/properties/b"
+    ] * 2
 
 
 @pytest.mark.parametrize("draft", [_DRAFT_4, _DRAFT_7])
