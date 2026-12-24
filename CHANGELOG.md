@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - **A provider or file named twice is checked once.** With `--live-verify` each was asked
   twice and the second answer replaced the first. A refusal could then be missing from the
   report, and if it was the provider that was named twice, the exit code was 0.
+- **SARIF calls a file named `stdin` `./stdin`.** Standard input keeps the name `stdin`. Both
+  had it before, so their findings could not be told apart.
 
 ## [0.6.0] - 2026-12-23
 

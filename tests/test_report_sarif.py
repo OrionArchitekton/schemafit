@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import pathlib
 import tomllib
+from collections import Counter
 
 import pytest
 
@@ -102,6 +104,20 @@ def test_sarif_stdin_path_renders_as_stdin_uri(tmp_path, capsys):
         for loc in r["locations"]
     }
     assert uris == {"stdin"}
+
+
+def test_sarif_tells_standard_input_from_a_file_named_stdin(monkeypatch, tmp_path, capsys):
+    bad = json.dumps({"type": "object", "properties": {"n": {"type": "string", "minLength": 1}}})
+    (tmp_path / "stdin").write_text(bad, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.stdin", io.StringIO(bad))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    argv = ["lint", "-", "stdin", "--provider", "anthropic", "--live-verify", "--format", "sarif"]
+    assert main(argv) == 1
+    (run,) = json.loads(capsys.readouterr().out)["runs"]
+    places = [r["locations"][0]["physicalLocation"]["artifactLocation"] for r in run["results"]]
+    assert Counter(place["uri"] for place in places) == {"stdin": 2, "./stdin": 2}
+    assert [e["uri"] for e in run["properties"]["live_verify"]] == ["stdin", "./stdin"]
 
 
 def test_sarif_uri_normalizes_separators_and_encodes_unsafe_chars():

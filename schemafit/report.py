@@ -137,7 +137,8 @@ def _sarif_uri(path: str) -> str:
 
     SARIF ``artifactLocation.uri`` must be an RFC 3986 URI reference. We:
 
-    * map stdin (``-``) to the conventional ``stdin`` URI,
+    * map stdin (``-``) to the conventional ``stdin`` URI, and a file with that name
+      to ``./stdin``,
     * convert Windows backslashes to forward slashes (path separators), and
     * percent-encode characters that are unsafe/reserved in a URI path
       (spaces, ``#``, ``?``, ``%``, ...), keeping ``/`` as the separator.
@@ -147,6 +148,8 @@ def _sarif_uri(path: str) -> str:
     """
     if path == "-":
         return "stdin"
+    if path == "stdin":
+        return "./stdin"
     # safe="/" keeps path separators literal; everything unsafe is percent-encoded.
     return quote(path.replace("\\", "/"), safe="/")
 
