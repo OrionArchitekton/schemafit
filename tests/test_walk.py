@@ -12,6 +12,13 @@ def test_walk_yields_root_and_nested():
     assert "#/properties/a" in pointers
 
 
+def test_a_pointer_leads_into_a_tuple():
+    schema = {"anyOf": ({"type": "null"}, {"items": ({"type": "string"},)})}
+    found = {ptr: node for ptr, node, _ctx in walk(schema)}
+    assert list(found) == ["#", "#/anyOf/0", "#/anyOf/1", "#/anyOf/1/items/0"]
+    assert all(resolve_pointer(schema, ptr) is node for ptr, node in found.items())
+
+
 def test_array_items_context_is_not_inherited():
     schema = {
         "type": "object",

@@ -315,7 +315,7 @@ are not part of JSON Schema; only `nullable` is checked.
 |---|---|
 | `0` | no errors (warnings allowed unless `--strict`) |
 | `1` | at least one error (CI fail); with `--live-verify` also a `400` from the provider |
-| `2` | bad input (unreadable / invalid JSON) |
+| `2` | bad input (unreadable, not UTF-8 or invalid JSON) |
 
 ## Scope and roadmap
 

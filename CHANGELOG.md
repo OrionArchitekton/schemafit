@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - unreleased
+
+### Fixed
+- **`repair` no longer slows down on many definitions that point at each other.** This was
+  new in 0.6.0. A chain of 800 definitions took about 5 seconds if it was not listed in
+  order, and about a minute if it ended in something left for you, such as an optional
+  string with a `pattern`. Both now take 0.04 seconds. The results are the same as in 0.6.0.
+- **A provider or file named twice is checked once.** With `--live-verify` each was asked
+  twice and the second answer replaced the first. A refusal could then be missing from the
+  report, and if it was the provider that was named twice, the exit code was 0.
+- **SARIF calls standard input `<stdin>`**, in the `uri` as `%3Cstdin%3E`. It was `stdin`,
+  which leads to a file with that name, so their findings could not be told apart. If you
+  look for `stdin` in a report, look for the new name.
+- **Input that is not UTF-8 gives a clear message and exit code 2**, for `lint` and `repair`,
+  from a file or from standard input. It ended in a traceback and exit code 1, which means
+  that the schema has an error. In a C locale, as in many containers, broken text from
+  standard input even went through. Standard input is now read as UTF-8 in every locale.
+- **`lint` no longer fails on a character that your terminal cannot show.** It writes it as
+  an escape, such as `\xe9`. It ended in a traceback and exit code 1.
+- **`lint` looks inside tuples**, as `repair` does since 0.6.0. A schema built in Python can
+  hold a tuple where JSON has an array. `lint` skipped what was in it, called a `required`
+  that is a tuple malformed, and so could miss errors or report one that is none.
+- **The benchmark script takes `true` and `false` as schemas**, and stops if a report is
+  about another file than asked for or does not fit the exit code.
+
 ## [0.6.0] - 2026-12-23
 
 Every rule was checked against the provider's own documentation. Several were

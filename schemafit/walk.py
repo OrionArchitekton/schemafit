@@ -73,14 +73,14 @@ def walk(
             else:
                 child_ctx = frozenset()
             yield from walk(sub, f"{pointer}/{key}", child_ctx)
-        elif key == "items" and isinstance(sub, list):
+        elif key == "items" and isinstance(sub, list | tuple):
             # tuple validation: items as an array of schemas
             for i, child in enumerate(sub):
                 yield from walk(child, f"{pointer}/items/{i}", frozenset({"array_items"}))
 
     for key in _CHILD_LIST_KEYS:
         sub = schema.get(key)
-        if isinstance(sub, list):
+        if isinstance(sub, list | tuple):
             for i, child in enumerate(sub):
                 child_ctx = (
                     frozenset({"array_items"})
@@ -107,7 +107,7 @@ def resolve_pointer(root: object, pointer: str) -> object | None:
     node: object = root
     for raw in pointer[2:].split("/"):
         token = unescape(raw)
-        if isinstance(node, list):
+        if isinstance(node, list | tuple):
             try:
                 node = node[int(token)]
             except (ValueError, IndexError):

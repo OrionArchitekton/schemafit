@@ -10,6 +10,7 @@ import enum
 import json
 import random
 import sys
+import time
 from collections import OrderedDict
 from decimal import Decimal
 
@@ -599,29 +600,111 @@ def test_a_property_called_schema_names_no_draft():
     assert report["manual_reasons"] == {} and fixed["required"] == ["$schema", "v"]
 
 
+def _calls(function, *args: object) -> int:
+    """How many functions a call runs, which is the same on every machine."""
+    count = 0
+
+    def counted(_frame, event, _arg):
+        nonlocal count
+        count += event == "call"
+
+    sys.setprofile(counted)
+    try:
+        function(*args)
+    finally:
+        sys.setprofile(None)
+    return count
+
+
 @pytest.mark.parametrize("root", [None, _DRAFT_7])
 def test_the_work_grows_with_the_schema_and_not_with_its_square(root):
-    """Counts function calls, which are the same on every machine."""
-
     def calls(size: int) -> int:
         names = [f"D{i}" for i in range(size)]
         part = {"$schema": _DRAFT_7, "definitions": {name: _open({"q": STRING}) for name in names}}
         schema = _open({"w": STRING}, **{"$defs": {"D": part}})
         schema |= {"$schema": root} if root else {}
-        count = 0
-
-        def counted(_frame, event, _arg):
-            nonlocal count
-            count += event == "call"
-
-        sys.setprofile(counted)
-        try:
-            Safety(schema)
-        finally:
-            sys.setprofile(None)
-        return count
+        return _calls(Safety, schema)
 
     assert calls(800) < 2.5 * calls(400)
+
+
+# ``repair`` can work out a value for the first, and leaves the second for a person.
+_LAST = {"plain": STRING, "pattern": {**STRING, "pattern": "^a"}}
+# An older draft reads this differently, which is what the reason has to name.
+_OLD_ARRAY = {"type": "array", "minItems": 1, "items": [STRING]}
+
+
+def _long_chain(size: int, mixed: bool, last: dict) -> dict:
+    """Definitions that each lead to the next one, listed in that order or not."""
+    parts = [_open({"n": {"$ref": f"#/$defs/D{i + 1}"}}) for i in range(size - 1)] + [last]
+    defs = [(f"D{i}", part) for i, part in enumerate(parts)]
+    if mixed:
+        random.Random(1).shuffle(defs)
+    return _open({"r": {"$ref": "#/$defs/D0"}}, **{"$defs": dict(defs)})
+
+
+@pytest.mark.parametrize("last", _LAST)
+@pytest.mark.parametrize("mixed", [False, True], ids=["in order", "mixed"])
+def test_a_chain_of_400_definitions_is_repaired_in_half_a_second(mixed, last):
+    """0.6.0 needed one to eight seconds, except for a plain chain in order."""
+    schema = _long_chain(400, mixed, _LAST[last])
+    start = time.process_time()
+    _fixed, report = repair(schema, "openai")
+    took = time.process_time() - start
+    assert len(report["manual_required"]) == (400 if last == "pattern" else 0)
+    assert took < 0.5
+
+
+@pytest.mark.parametrize(
+    "more",
+    [{}, {"$schema": _DRAFT_7}, {"$schema": _DRAFT_7, "definitions": {"unused": _OLD_ARRAY}}],
+    ids=["2020-12", "draft-07", "draft-07 with an older array"],
+)
+@pytest.mark.parametrize("last", [*_LAST.values(), _OLD_ARRAY], ids=[*_LAST, "older array"])
+@pytest.mark.parametrize("mixed", [False, True], ids=["in order", "mixed"])
+def test_the_work_for_a_chain_grows_with_its_length(mixed, last, more):
+    def calls(size: int) -> int:
+        return _calls(repair, {**more, **_long_chain(size, mixed, last)}, "openai")
+
+    assert calls(200) < 2.5 * calls(100)
+
+
+@pytest.mark.parametrize("names", ["ab", "ba"])
+def test_an_example_is_found_in_a_loop_wherever_the_search_begins(names):
+    def array_of(name: str) -> dict:
+        return {"type": "array", "minItems": 1, "items": {"$ref": f"#/$defs/{name}"}}
+
+    defs = {"a": {"anyOf": [STRING, array_of("b")]}, "b": array_of("a")}
+    schema = _closed(
+        {name: {"$ref": f"#/$defs/{name}"} for name in names},
+        **{"$defs": {name: defs[name] for name in names}},
+    )
+    assert repair(schema, "openai")[0]["required"] == list(names)
+
+
+def test_the_reason_names_the_first_array_that_an_older_draft_reads_differently():
+    def named(schema: dict) -> list[str]:
+        reasons = repair({"$schema": _DRAFT_7, **schema}, "openai")[1]["manual_reasons"]
+        return [reason.split(" is read")[0] for reason in reasons.values()]
+
+    inner = _closed({"a": STRING, "b": _OLD_ARRAY, "c": _OLD_ARRAY}, ("a", "b", "c"))
+    schema = _closed({"v": inner, "w": {"$ref": "#/properties/v"}})
+    assert named(schema) == ["'items' at #/properties/v/properties/b"] * 2
+
+    # First means over the fewest references, and only then in order, also in a loop.
+    defs = {
+        "Far": _closed({"far": {"$ref": "#/$defs/Loop"}}, ("far",)),
+        "Loop": _closed({"far": {"$ref": "#/$defs/Far"}, "near": {"$ref": "#/$defs/Near"}},
+                        ("far", "near")),
+        "Near": _OLD_ARRAY,
+    }  # fmt: skip
+    schema = _closed({"v": {"$ref": "#/$defs/Loop"}, "w": _OLD_ARRAY}, **{"$defs": defs})
+    assert named(schema) == ["'items' at #/$defs/Near", "'items' at #/properties/w"]
+
+    # In order of the references, whatever the order of what they lead to.
+    both = _closed({name: {"$ref": f"#/$defs/{name}"} for name in "ab"}, ("a", "b"))
+    schema = _closed({"v": both}, **{"$defs": {"b": _OLD_ARRAY, "a": _OLD_ARRAY}})
+    assert named(schema) == ["'items' at #/$defs/a"]
 
 
 @pytest.mark.parametrize("draft", [_DRAFT_4, _DRAFT_7])
@@ -705,8 +788,17 @@ def _with_tuples(value: object) -> object:
     return tuple(map(_with_tuples, value)) if isinstance(value, list) else value
 
 
-# Each one goes wrong, or is left for no reason, if repair does not look into the tuple.
+# Each one goes wrong, or is left for no reason, if lint or repair does not look into the
+# tuple.
 TUPLES = {
+    "a tuple in type": {"type": ["object", "null"], "properties": {"a": STRING}},
+    "a tuple in anyOf": _closed({"v": {"anyOf": [_open(), {"type": "null"}]}}),
+    "a tuple in oneOf": _closed({"v": {"oneOf": [_open(), {"type": "null"}]}}),
+    "a tuple in items": _closed({"v": {"type": "array", "items": [_open()]}}),
+    "an empty tuple in required": _open({"a": STRING}),
+    "a tuple as a value": _closed({"v": {"enum": [[1, 2], "a"]}, "w": {"const": [1]}}),
+    "types that share nothing": {"allOf": [{"type": ["string"]}, {"type": "integer"}]},
+    "a choice in allOf": {"allOf": [{"anyOf": [STRING]}, STRING]},
     "a tuple in allOf": {"allOf": [NOT_A], "$defs": {"A": {"minimum": 5}}},
     "a tuple in enum": _closed({"v": {**STRING, "enum": ["a", "b"]}}),
     "a tuple in required": _open({"a": STRING, "b": STRING}, ("a",)),
@@ -720,6 +812,7 @@ def test_a_tuple_in_a_schema_is_an_array(name):
     tupled = _with_tuples(schema)
     before = copy.deepcopy(tupled)
     for provider in PROVIDERS:
+        assert lint(tupled, provider) == lint(schema, provider), provider
         assert repair(tupled, provider) == repair(schema, provider), provider
         assert tupled == before  # a tuple and a list are never equal
 
