@@ -176,6 +176,19 @@ def test_standard_input_is_utf_8_whatever_the_locale(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["description"] == "caf\u00e9"
 
 
+@pytest.mark.parametrize(
+    ("encoding", "shown"), [("ascii", b"caf\\xe9\\ud800"), ("utf-8", b"caf\xc3\xa9\\ud800")]
+)
+def test_lint_escapes_what_the_terminal_cannot_show(monkeypatch, tmp_path, encoding, shown):
+    """A warning must not end in a traceback and exit code 1."""
+    path = _write(tmp_path, {"properties": {"caf\u00e9\ud800": {"minLength": 1}}})
+    out = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+    monkeypatch.setattr("sys.stdout", out)
+    assert main(["lint", path, "--provider", "gemini"]) == 0
+    out.flush()
+    assert b"#/properties/" + shown in out.buffer.getvalue()
+
+
 def test_deeply_nested_schema_exits_2_not_traceback(tmp_path):
     # A hostile/malformed deeply-nested schema must exit cleanly (2), never crash
     # with an uncaught RecursionError that masquerades as a lint failure (1).

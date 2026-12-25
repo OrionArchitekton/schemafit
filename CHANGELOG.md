@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
   from a file or from standard input. It ended in a traceback and exit code 1, which means
   that the schema has an error. In a C locale, as in many containers, broken text from
   standard input even went through. Standard input is now read as UTF-8 in every locale.
+- **`lint` no longer fails on a character that your terminal cannot show.** It writes it as
+  an escape, such as `\xe9`. It ended in a traceback and exit code 1.
 - **`lint` looks inside tuples**, as `repair` does since 0.6.0. A schema built in Python can
   hold a tuple where JSON has an array. `lint` skipped what was in it, called a `required`
   that is a tuple malformed, and so could miss errors or report one that is none.
