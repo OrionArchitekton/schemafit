@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 - **`repair` no longer slows down on many definitions that point at each other.** This was
   new in 0.6.0. A chain of 800 definitions took about 5 seconds if it was not listed in
   order, and about a minute if it ended in something left for you, such as an optional
-  string with a `pattern`. Both now take 0.03 seconds. The results are the same as in 0.6.0.
+  string with a `pattern`. Both now take 0.04 seconds. The results are the same as in 0.6.0.
 - **A provider or file named twice is checked once.** With `--live-verify` each was asked
   twice and the second answer replaced the first. A refusal could then be missing from the
   report, and if it was the provider that was named twice, the exit code was 0.

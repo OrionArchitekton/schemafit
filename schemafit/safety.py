@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import cached_property
 
 from .linter import required_names
 from .model import Finding
@@ -410,15 +411,14 @@ class Safety:
                 "write it as one, for example {'type': 'string'}",
             )
         if not self._has_example(pointer, name, properties[name]):
-            start = {f"{pointer}/properties/{escape(name)}": ("", "")}
-            for at in self._reached_from(start) if self._older_arrays else ():
+            at = self._first_older_array.get(f"{pointer}/properties/{escape(name)}")
+            if at is not None:
                 key = _array_keyword_that_changed(self._nodes[at])
-                if key and "array" not in self._examples.get(at, ()):
-                    return _next(
-                        f"{key!r} at {at} is read differently in the draft that '$schema' names, "
-                        "and repair reads every schema as draft 2020-12",
-                        "write that array for draft 2020-12 and name that draft in '$schema'",
-                    )
+                return _next(
+                    f"{key!r} at {at} is read differently in the draft that '$schema' names, "
+                    "and repair reads every schema as draft 2020-12",
+                    "write that array for draft 2020-12 and name that draft in '$schema'",
+                )
             return (
                 f"no value for {name!r} could be worked out. Next: if it can have one, let it "
                 f"also be null and run repair again, or add {name!r} to 'required' yourself. "
@@ -428,6 +428,38 @@ class Safety:
 
     def _has_example(self, pointer: str, name: str, schema: object) -> bool:
         return bool(self._types_at(schema, f"{pointer}/properties/{escape(name)}", self._examples))
+
+    @cached_property
+    def _first_older_array(self) -> dict[str, str]:
+        """For each place that leads to one, an array without an example that the draft of
+        this schema reads differently: over the fewest references, then the first in order.
+
+        Goes back from these arrays, one reference further each time.
+        """
+        if not self._older_arrays:
+            return {}
+        order = {pointer: i for i, pointer in enumerate(self._nodes)}
+        part_of = {part: outer for outer in self._nodes for part in self._parts.get(outer, ())}
+        led_from: dict[str, list[str]] = {}
+        for pointer, target in self._targets.items():
+            led_from.setdefault(target, []).append(pointer)
+
+        first: dict[str, str] = {}
+        found = {
+            pointer: pointer
+            for pointer, node in self._nodes.items()
+            if _array_keyword_that_changed(node) and "array" not in self._examples.get(pointer, ())
+        }
+        while found:
+            new: list[str] = []
+            for pointer in sorted(found, key=order.__getitem__):
+                at: str | None = pointer
+                while at is not None and at not in first:
+                    first[at] = found[pointer]
+                    new.append(at)
+                    at = part_of.get(at)
+            found = {at: first[target] for target in new for at in led_from.get(target, ())}
+        return first
 
     def _reached_from(self, starts: dict[str, _Origin]) -> dict[str, _Origin]:
         """Every subschema ``starts`` apply, inside them or through references.

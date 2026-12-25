@@ -630,11 +630,13 @@ def test_the_work_grows_with_the_schema_and_not_with_its_square(root):
 
 # ``repair`` can work out a value for the first, and leaves the second for a person.
 _LAST = {"plain": STRING, "pattern": {**STRING, "pattern": "^a"}}
+# An older draft reads this differently, which is what the reason has to name.
+_OLD_ARRAY = {"type": "array", "minItems": 1, "items": [STRING]}
 
 
-def _long_chain(size: int, mixed: bool, last: str) -> dict:
+def _long_chain(size: int, mixed: bool, last: dict) -> dict:
     """Definitions that each lead to the next one, listed in that order or not."""
-    parts = [_open({"n": {"$ref": f"#/$defs/D{i + 1}"}}) for i in range(size - 1)] + [_LAST[last]]
+    parts = [_open({"n": {"$ref": f"#/$defs/D{i + 1}"}}) for i in range(size - 1)] + [last]
     defs = [(f"D{i}", part) for i, part in enumerate(parts)]
     if mixed:
         random.Random(1).shuffle(defs)
@@ -645,7 +647,7 @@ def _long_chain(size: int, mixed: bool, last: str) -> dict:
 @pytest.mark.parametrize("mixed", [False, True], ids=["in order", "mixed"])
 def test_a_chain_of_400_definitions_is_repaired_in_half_a_second(mixed, last):
     """0.6.0 needed one to eight seconds, except for a plain chain in order."""
-    schema = _long_chain(400, mixed, last)
+    schema = _long_chain(400, mixed, _LAST[last])
     start = time.process_time()
     _fixed, report = repair(schema, "openai")
     took = time.process_time() - start
@@ -653,12 +655,16 @@ def test_a_chain_of_400_definitions_is_repaired_in_half_a_second(mixed, last):
     assert took < 0.5
 
 
-@pytest.mark.parametrize("draft", [_DRAFT_2020, _DRAFT_7])
-@pytest.mark.parametrize("last", _LAST)
+@pytest.mark.parametrize(
+    "more",
+    [{}, {"$schema": _DRAFT_7}, {"$schema": _DRAFT_7, "definitions": {"unused": _OLD_ARRAY}}],
+    ids=["2020-12", "draft-07", "draft-07 with an older array"],
+)
+@pytest.mark.parametrize("last", [*_LAST.values(), _OLD_ARRAY], ids=[*_LAST, "older array"])
 @pytest.mark.parametrize("mixed", [False, True], ids=["in order", "mixed"])
-def test_the_work_for_a_chain_grows_with_its_length(mixed, last, draft):
+def test_the_work_for_a_chain_grows_with_its_length(mixed, last, more):
     def calls(size: int) -> int:
-        return _calls(repair, {"$schema": draft, **_long_chain(size, mixed, last)}, "openai")
+        return _calls(repair, {**more, **_long_chain(size, mixed, last)}, "openai")
 
     assert calls(200) < 2.5 * calls(100)
 
@@ -677,13 +683,28 @@ def test_an_example_is_found_in_a_loop_wherever_the_search_begins(names):
 
 
 def test_the_reason_names_the_first_array_that_an_older_draft_reads_differently():
-    pair = {"type": "array", "minItems": 1, "items": [STRING]}
-    inner = _closed({"a": STRING, "b": pair, "c": pair}, ("a", "b", "c"))
-    schema = {"$schema": _DRAFT_7, **_closed({"v": inner, "w": {"$ref": "#/properties/v"}})}
-    reasons = repair(schema, "openai")[1]["manual_reasons"].values()
-    assert [reason.split(" is read")[0] for reason in reasons] == [
-        "'items' at #/properties/v/properties/b"
-    ] * 2
+    def named(schema: dict) -> list[str]:
+        reasons = repair({"$schema": _DRAFT_7, **schema}, "openai")[1]["manual_reasons"]
+        return [reason.split(" is read")[0] for reason in reasons.values()]
+
+    inner = _closed({"a": STRING, "b": _OLD_ARRAY, "c": _OLD_ARRAY}, ("a", "b", "c"))
+    schema = _closed({"v": inner, "w": {"$ref": "#/properties/v"}})
+    assert named(schema) == ["'items' at #/properties/v/properties/b"] * 2
+
+    # First means over the fewest references, and only then in order, also in a loop.
+    defs = {
+        "Far": _closed({"far": {"$ref": "#/$defs/Loop"}}, ("far",)),
+        "Loop": _closed({"far": {"$ref": "#/$defs/Far"}, "near": {"$ref": "#/$defs/Near"}},
+                        ("far", "near")),
+        "Near": _OLD_ARRAY,
+    }  # fmt: skip
+    schema = _closed({"v": {"$ref": "#/$defs/Loop"}, "w": _OLD_ARRAY}, **{"$defs": defs})
+    assert named(schema) == ["'items' at #/$defs/Near", "'items' at #/properties/w"]
+
+    # In order of the references, whatever the order of what they lead to.
+    both = _closed({name: {"$ref": f"#/$defs/{name}"} for name in "ab"}, ("a", "b"))
+    schema = _closed({"v": both}, **{"$defs": {"b": _OLD_ARRAY, "a": _OLD_ARRAY}})
+    assert named(schema) == ["'items' at #/$defs/a"]
 
 
 @pytest.mark.parametrize("draft", [_DRAFT_4, _DRAFT_7])
