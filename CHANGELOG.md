@@ -14,8 +14,9 @@ All notable changes to this project are documented here. The format follows
 - **A provider or file named twice is checked once.** With `--live-verify` each was asked
   twice and the second answer replaced the first. A refusal could then be missing from the
   report, and if it was the provider that was named twice, the exit code was 0.
-- **SARIF calls a file named `stdin` `./stdin`.** Standard input keeps the name `stdin`. Both
-  had it before, so their findings could not be told apart.
+- **SARIF calls standard input `<stdin>`**, in the `uri` as `%3Cstdin%3E`. It was `stdin`,
+  which leads to a file with that name, so their findings could not be told apart. If you
+  look for `stdin` in a report, look for the new name.
 - **Input that is not UTF-8 gives a clear message and exit code 2**, for `lint` and `repair`,
   from a file or from standard input. It ended in a traceback and exit code 1, which means
   that the schema has an error. In a C locale, as in many containers, broken text from

@@ -7,6 +7,7 @@ import json
 import pathlib
 import tomllib
 from collections import Counter
+from urllib.parse import urljoin
 
 import pytest
 
@@ -85,7 +86,7 @@ def test_sarif_warning_level_for_gemini_ignored_keyword():
 
 def test_sarif_stdin_path_renders_as_stdin_uri(tmp_path, capsys):
     schema = {"type": "object", "properties": {"n": {"type": "string", "minLength": 1}}}
-    # exercise format_sarif_multi's "-" -> "stdin" mapping via the CLI stdin path
+    # exercise the mapping of "-" in format_sarif_multi via the CLI stdin path
     import io
     import sys
 
@@ -103,7 +104,7 @@ def test_sarif_stdin_path_renders_as_stdin_uri(tmp_path, capsys):
         for r in doc["runs"][0]["results"]
         for loc in r["locations"]
     }
-    assert uris == {"stdin"}
+    assert uris == {"%3Cstdin%3E"}
 
 
 def test_sarif_tells_standard_input_from_a_file_named_stdin(monkeypatch, tmp_path, capsys):
@@ -116,8 +117,10 @@ def test_sarif_tells_standard_input_from_a_file_named_stdin(monkeypatch, tmp_pat
     assert main(argv) == 1
     (run,) = json.loads(capsys.readouterr().out)["runs"]
     places = [r["locations"][0]["physicalLocation"]["artifactLocation"] for r in run["results"]]
-    assert Counter(place["uri"] for place in places) == {"stdin": 2, "./stdin": 2}
-    assert [e["uri"] for e in run["properties"]["live_verify"]] == ["stdin", "./stdin"]
+    base = "file:///work/"  # "./stdin" and "stdin" would lead to the same file
+    found = Counter(urljoin(base, place["uri"]) for place in places)
+    assert found == {base + "%3Cstdin%3E": 2, base + "stdin": 2}
+    assert [e["uri"] for e in run["properties"]["live_verify"]] == ["%3Cstdin%3E", "stdin"]
 
 
 def test_sarif_uri_normalizes_separators_and_encodes_unsafe_chars():
