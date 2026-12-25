@@ -148,6 +148,11 @@ def test_demo_command_proof(capsys):
     assert "breaks a published anthropic rule" in out
 
 
+def _standard_input(data: bytes, encoding: str) -> io.TextIOWrapper:
+    """As Python sets it up in a C locale, where it lets broken UTF-8 through."""
+    return io.TextIOWrapper(io.BytesIO(data), encoding=encoding, errors="surrogateescape")
+
+
 @pytest.mark.parametrize("command", ["lint", "repair"])
 @pytest.mark.parametrize("encoding", ["latin-1", "utf-16"])
 def test_input_that_is_not_utf_8_exits_2(monkeypatch, tmp_path, capsys, command, encoding):
@@ -155,13 +160,20 @@ def test_input_that_is_not_utf_8_exits_2(monkeypatch, tmp_path, capsys, command,
     data = '{"type": "object", "description": "caf\u00e9"}'.encode(encoding)
     path = tmp_path / "schema.json"
     path.write_bytes(data)
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+    monkeypatch.setattr("sys.stdin", _standard_input(data, "utf-8"))
     for name in (str(path), "-"):
         assert main([command, name, "--provider", "openai"]) == 2
         out, err = capsys.readouterr()
         assert out == ""
         assert err.startswith(f"error: cannot read schema {name!r}: not UTF-8 text: ")
         assert len(err.splitlines()) == 1
+
+
+def test_standard_input_is_utf_8_whatever_the_locale(monkeypatch, capsys):
+    data = '{"type": "string", "description": "caf\u00e9"}'.encode()
+    monkeypatch.setattr("sys.stdin", _standard_input(data, "cp1252"))
+    assert main(["repair", "-", "--provider", "gemini"]) == 0
+    assert json.loads(capsys.readouterr().out)["description"] == "caf\u00e9"
 
 
 def test_deeply_nested_schema_exits_2_not_traceback(tmp_path):

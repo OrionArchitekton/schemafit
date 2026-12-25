@@ -11,6 +11,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import sys
 from dataclasses import replace
@@ -38,9 +39,11 @@ DEMO_BAD_SCHEMA: dict = {
 
 def _load_schema(path: str) -> object:
     if path == "-":
-        # robust for docker stdin / pipe / ENTRYPOINT cases
-        data = sys.stdin.read()
-        return json.loads(data)
+        # Read it like a file. In a C locale, as in many containers, Python would let broken
+        # UTF-8 through, and in others it expects another encoding.
+        if isinstance(sys.stdin, io.TextIOWrapper):
+            sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+        return json.load(sys.stdin)
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
 
