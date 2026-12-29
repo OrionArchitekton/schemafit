@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.6.1] - unreleased
+## [0.6.1] - 2026-12-29
 
 ### Fixed
 - **`repair` no longer slows down on many definitions that point at each other.** This was

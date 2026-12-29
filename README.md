@@ -178,7 +178,7 @@ which `$schema` is the reason. There are two cases:
 GitHub Actions (this repo ships a composite action):
 
 ```yaml
-- uses: OrionArchitekton/schemafit@v0.6.0
+- uses: OrionArchitekton/schemafit@v0.6.1
   with:
     schema: schemas/tool.json
     providers: openai,anthropic,gemini
@@ -188,7 +188,7 @@ Or directly / as a pre-commit hook (`.pre-commit-hooks.yaml` is included):
 
 ```yaml
 - repo: https://github.com/OrionArchitekton/schemafit
-  rev: v0.6.0
+  rev: v0.6.1
   hooks:
     - id: schemafit
       args: ["--provider", "openai,anthropic,gemini"]
