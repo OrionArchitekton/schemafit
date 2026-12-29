@@ -76,10 +76,18 @@ def test_lint_findings_are_valid_measurements(bench):
     assert "no finding for any of the five: 1 (50%)" in out
 
 
+@pytest.mark.parametrize("text", ["true", "false"])
+def test_true_and_false_are_schemas(bench, text):
+    code, out, err = bench({"one.json": json.dumps(_GOOD), "two.json": text})
+    assert (code, err) == (0, "")
+    assert "schemas: 2 distinct" in out
+    assert "error for >=1 provider: 1 (50%)" in out  # the root has to be an object
+
+
 @pytest.mark.parametrize(
     "text",
-    ["{", "", "404: Not Found", b"\xff\xfe\x00", "[]", "null", "true", "[" * 100_000],
-    ids=["cut", "empty", "text", "binary", "list", "null", "bool", "deep"],
+    ["{", "", "404: Not Found", b"\xff\xfe\x00", "[]", "null", "1", "[" * 100_000],
+    ids=["cut", "empty", "text", "binary", "list", "null", "number", "deep"],
 )
 def test_a_broken_input_stops_the_run(bench, text):
     _assert_stopped(bench({"one.json": json.dumps(_GOOD), "two.json": text}), "two.json")
@@ -144,10 +152,14 @@ def test_findings_that_are_not_a_list_of_findings_stop_the_run(bench, findings):
         lambda code, text: (code, ""),
         lambda code, text: (code, text[:-20]),
         lambda code, text: (3, text),  # only 0 and 1 are results of a check
+        lambda code, text: (0, text),
+        _without(lambda entry: [result.update(findings=[]) for result in entry.values()]),
+        lambda code, text: (code, text.replace("two.json", "one.json")),
     ],
-    ids=["provider", "findings", "null", "no-provider", "object", "list", "empty", "cut", "exit"],
-)
-def test_a_missing_provider_result_stops_the_run(bench, answer):
+    ids=["provider", "findings", "null", "no-provider", "object", "list", "empty", "cut", "exit",
+         "exit 0 with errors", "exit 1 without errors", "another file"],
+)  # fmt: skip
+def test_a_report_that_does_not_answer_the_question_stops_the_run(bench, answer):
     files = {"one.json": json.dumps(_GOOD), "two.json": json.dumps(_BAD)}
     _assert_stopped(bench(files, answer), "two.json")
 

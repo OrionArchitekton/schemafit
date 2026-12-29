@@ -339,7 +339,7 @@ def verify_providers(
 ) -> dict[str, LiveResult]:
     """Run a live acceptance check for each provider; return per-provider results."""
     out: dict[str, LiveResult] = {}
-    for provider in providers:
+    for provider in dict.fromkeys(providers):
         if provider not in PROVIDERS:
             raise ValueError(f"unknown provider: {provider!r}")
         out[provider] = get_client(provider, allow_real=allow_real).verify(schema, provider)

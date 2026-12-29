@@ -178,7 +178,7 @@ which `$schema` is the reason. There are two cases:
 GitHub Actions (this repo ships a composite action):
 
 ```yaml
-- uses: OrionArchitekton/schemafit@v0.6.0
+- uses: OrionArchitekton/schemafit@v0.6.1
   with:
     schema: schemas/tool.json
     providers: openai,anthropic,gemini
@@ -188,7 +188,7 @@ Or directly / as a pre-commit hook (`.pre-commit-hooks.yaml` is included):
 
 ```yaml
 - repo: https://github.com/OrionArchitekton/schemafit
-  rev: v0.6.0
+  rev: v0.6.1
   hooks:
     - id: schemafit
       args: ["--provider", "openai,anthropic,gemini"]
@@ -315,7 +315,7 @@ are not part of JSON Schema; only `nullable` is checked.
 |---|---|
 | `0` | no errors (warnings allowed unless `--strict`) |
 | `1` | at least one error (CI fail); with `--live-verify` also a `400` from the provider |
-| `2` | bad input (unreadable / invalid JSON) |
+| `2` | bad input (unreadable, not UTF-8 or invalid JSON) |
 
 ## Scope and roadmap
 

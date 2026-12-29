@@ -8,7 +8,7 @@ import tracemalloc
 import pytest
 
 from schemafit import lint, repair
-from schemafit.refs import in_place, recursive_refs, uses
+from schemafit.refs import in_place, parts_of, recursive_refs, uses
 from schemafit.walk import walk
 
 _MANY = 4000
@@ -77,24 +77,43 @@ def _random_part(rng: random.Random, places: list[str], depth: int) -> dict:
     ])  # fmt: skip
 
 
+def _random_places(rng: random.Random) -> list:
+    """What ``walk`` finds in a random schema."""
+    names = [f"D{i}" for i in range(rng.choice([2, 4, 8]))]
+    places = ["#", "#/properties/a", *(f"#/$defs/{name}" for name in names)]
+    places += [f"#/$defs/D0/{end}" for end in ("properties/a", "anyOf/0", "$defs/N", "items")]
+    schema = {
+        "properties": {"a": _random_part(rng, places, 2)},
+        "$defs": {name: _random_part(rng, places[2:], 2) for name in names},
+    }
+    return list(walk(schema))
+
+
 @pytest.mark.parametrize("applies", [uses, in_place])
 def test_loops_are_the_same_as_by_following_every_reference(applies):
     rng = random.Random(5)
     with_loops = without = 0
     for _ in range(400):
-        names = [f"D{i}" for i in range(rng.choice([2, 4, 8]))]
-        places = ["#", "#/properties/a", *(f"#/$defs/{name}" for name in names)]
-        places += [f"#/$defs/D0/{end}" for end in ("properties/a", "anyOf/0", "$defs/N", "items")]
-        schema = {
-            "properties": {"a": _random_part(rng, places, 2)},
-            "$defs": {name: _random_part(rng, places[2:], 2) for name in names},
-        }
-        nodes = list(walk(schema))
+        nodes = _random_places(rng)
         found = [pointer for pointer, _through_defs in recursive_refs(nodes, applies)]
-        assert found == _slowly(nodes, applies), schema
+        assert found == _slowly(nodes, applies), nodes[0]
         with_loops += bool(found)
         without += not found
     assert with_loops > 50 and without > 50  # else this compares nothing
+
+
+def test_the_parts_of_a_place_lead_to_all_that_it_uses_in_order():
+    rng = random.Random(6)
+    for _ in range(200):
+        places = [pointer for pointer, _node, _ctx in _random_places(rng)]
+        parts = parts_of(places)
+        for outer in {*places, *(f"{place}/anyOf" for place in places)}:
+            found, todo = [], [outer]
+            while todo:
+                place = todo.pop()
+                found += [place] if place in places else []
+                todo += reversed(parts.get(place, ()))
+            assert found == [place for place in places if uses(outer, place)], (outer, places)
 
 
 def test_repair_reads_a_chain_of_definitions():

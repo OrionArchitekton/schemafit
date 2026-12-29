@@ -29,7 +29,7 @@ def _is_object_schema(node: dict) -> bool:
     t = node.get("type")
     if t == "object":
         return True
-    if isinstance(t, list) and "object" in t:
+    if isinstance(t, list | tuple) and "object" in t:
         return True
     # Untyped schema: a 'properties' key implies an object. But if an explicit
     # non-object type is declared, a stray 'properties' key does NOT make it one
@@ -51,8 +51,8 @@ def _same_json_value(a: object, b: object) -> bool:
 def required_names(node: dict) -> list[str] | None:
     """The names in ``required``, or ``None`` if the keyword is malformed."""
     names = node.get("required", [])
-    ok = isinstance(names, list) and all(isinstance(name, str) for name in names)
-    return names if ok else None
+    ok = isinstance(names, list | tuple) and all(isinstance(name, str) for name in names)
+    return list(names) if ok else None
 
 
 def _type_set(node: object) -> set[str]:
@@ -60,7 +60,7 @@ def _type_set(node: object) -> set[str]:
     t = node.get("type") if isinstance(node, dict) else None
     if isinstance(t, str):
         return {t}
-    return {x for x in t if isinstance(x, str)} if isinstance(t, list) else set()
+    return {x for x in t if isinstance(x, str)} if isinstance(t, list | tuple) else set()
 
 
 def apply_rule(
@@ -119,8 +119,8 @@ def apply_rule(
         kw = rule["keyword"]
         for ptr, node, _ctx in nodes:
             value = node.get(kw)
-            values = value if kw == "enum" and isinstance(value, list) else [value]
-            if any(isinstance(v, (dict, list)) for v in values):
+            values = value if kw == "enum" and isinstance(value, list | tuple) else [value]
+            if any(isinstance(v, dict | list | tuple) for v in values):
                 out.append(mk(ptr, _join(ptr, kw), kw))
 
     elif kind == "forbidden_sibling":
@@ -134,7 +134,7 @@ def apply_rule(
         # Two or more ``allOf`` members, one of which directly holds ``keywords``.
         for ptr, node, _ctx in nodes:
             members = node.get("allOf")
-            if isinstance(members, list) and len(members) > 1:
+            if isinstance(members, list | tuple) and len(members) > 1:
                 if any(isinstance(m, dict) and k in m for m in members for k in rule["keywords"]):
                     out.append(mk(ptr, _join(ptr, "allOf"), "allOf"))
 
@@ -142,7 +142,7 @@ def apply_rule(
         # ``allOf`` members whose declared types share nothing.
         for ptr, node, _ctx in nodes:
             members = node.get("allOf")
-            typed = [_type_set(m) for m in members] if isinstance(members, list) else []
+            typed = [_type_set(m) for m in members] if isinstance(members, list | tuple) else []
             typed = [t for t in typed if t]
             if typed and not set.intersection(*typed):
                 out.append(mk(ptr, _join(ptr, "allOf"), "allOf"))

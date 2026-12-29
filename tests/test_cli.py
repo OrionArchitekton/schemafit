@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
+
+import pytest
 
 from schemafit.cli import main
 
@@ -143,6 +146,47 @@ def test_demo_command_proof(capsys):
     # The demo asks no provider, so it must not speak for one.
     assert "rejected" not in out
     assert "breaks a published anthropic rule" in out
+
+
+def _standard_input(data: bytes, encoding: str) -> io.TextIOWrapper:
+    """As Python sets it up in a C locale, where it lets broken UTF-8 through."""
+    return io.TextIOWrapper(io.BytesIO(data), encoding=encoding, errors="surrogateescape")
+
+
+@pytest.mark.parametrize("command", ["lint", "repair"])
+@pytest.mark.parametrize("encoding", ["latin-1", "utf-16"])
+def test_input_that_is_not_utf_8_exits_2(monkeypatch, tmp_path, capsys, command, encoding):
+    """Exit code 1 would say that the schema has an error."""
+    data = '{"type": "object", "description": "caf\u00e9"}'.encode(encoding)
+    path = tmp_path / "schema.json"
+    path.write_bytes(data)
+    monkeypatch.setattr("sys.stdin", _standard_input(data, "utf-8"))
+    for name in (str(path), "-"):
+        assert main([command, name, "--provider", "openai"]) == 2
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert err.startswith(f"error: cannot read schema {name!r}: not UTF-8 text: ")
+        assert len(err.splitlines()) == 1
+
+
+def test_standard_input_is_utf_8_whatever_the_locale(monkeypatch, capsys):
+    data = '{"type": "string", "description": "caf\u00e9"}'.encode()
+    monkeypatch.setattr("sys.stdin", _standard_input(data, "cp1252"))
+    assert main(["repair", "-", "--provider", "gemini"]) == 0
+    assert json.loads(capsys.readouterr().out)["description"] == "caf\u00e9"
+
+
+@pytest.mark.parametrize(
+    ("encoding", "shown"), [("ascii", b"caf\\xe9\\ud800"), ("utf-8", b"caf\xc3\xa9\\ud800")]
+)
+def test_lint_escapes_what_the_terminal_cannot_show(monkeypatch, tmp_path, encoding, shown):
+    """A warning must not end in a traceback and exit code 1."""
+    path = _write(tmp_path, {"properties": {"caf\u00e9\ud800": {"minLength": 1}}})
+    out = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+    monkeypatch.setattr("sys.stdout", out)
+    assert main(["lint", path, "--provider", "gemini"]) == 0
+    out.flush()
+    assert b"#/properties/" + shown in out.buffer.getvalue()
 
 
 def test_deeply_nested_schema_exits_2_not_traceback(tmp_path):

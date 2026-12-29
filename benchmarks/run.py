@@ -42,8 +42,8 @@ def read_schema(path: str) -> str:
     """The schema in one fixed layout, so that equal schemas give equal text."""
     with open(path, encoding="utf-8") as fh:
         schema = json.load(fh)
-    if not isinstance(schema, dict):
-        raise ValueError("not a JSON object")
+    if not isinstance(schema, dict | bool):
+        raise ValueError("not a schema: neither a JSON object nor true or false")
     return json.dumps(schema, sort_keys=True)
 
 
@@ -59,13 +59,20 @@ def checked(findings: object) -> list[dict]:
 
 
 def lint(path: str) -> dict[str, list[dict]]:
-    """The findings of every provider. Raises ValueError if any result is missing."""
+    """The findings of every provider. Raises ValueError if any result is missing, or if the
+    report is about another file or does not fit the exit code."""
     p = run_schemafit(path, "json")
     try:
         if p.returncode not in (0, 1):  # 1 means that there are errors: a valid result
             raise ValueError(f"exit code {p.returncode}")
-        (entry,) = json.loads(p.stdout).values()
-        return {prov: checked(entry[prov]["findings"]) for prov in PROVIDERS}
+        ((name, entry),) = json.loads(p.stdout).items()
+        if name != path:
+            raise ValueError(f"the report is about {name!r}")
+        findings = {prov: checked(entry[prov]["findings"]) for prov in PROVIDERS}
+        errors = sum(f["severity"] == "error" for found in findings.values() for f in found)
+        if p.returncode != bool(errors):
+            raise ValueError(f"exit code {p.returncode} with {errors} errors")
+        return findings
     except (ValueError, LookupError, TypeError, AttributeError) as exc:
         raise ValueError(
             f"no complete result from schemafit ({type(exc).__name__}: {exc}) {p.stderr[-300:]}"

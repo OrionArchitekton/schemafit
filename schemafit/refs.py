@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from urllib.parse import unquote
 
 DEFS_KEYS = ("$defs", "definitions")
@@ -105,13 +105,24 @@ def _around(pointer: str) -> Iterator[str]:
         pointer = pointer.rpartition("/")[0]
 
 
-def _groups(leads_to: dict[str, list[str]]) -> dict[str, str]:
-    """A name for the group of each place: places that lead to each other share one.
+def parts_of(places: Collection[str]) -> dict[str, list[str]]:
+    """The next of ``places`` below each one that it ``uses``, in the order of ``places``.
 
-    These are the strongly connected components, by Kosaraju's algorithm. Time and memory
-    grow with the number of places and references, and it does not recurse.
+    A keyword between two places, such as an ``anyOf``, has an entry as well.
     """
-    order: list[str] = []  # each place after all that it leads to, loops aside
+    parts: dict[str, list[str]] = {}
+    for place in places:
+        for outer in _around(place.rpartition("/")[0]):
+            if uses(outer, place):
+                parts.setdefault(outer, []).append(place)
+            if outer in places:
+                break
+    return parts
+
+
+def targets_first(leads_to: dict[str, list[str]]) -> list[str]:
+    """Each place after all that it leads to, loops aside. Does not recurse."""
+    order: list[str] = []
     seen: set[str] = set()
     for start in leads_to:
         todo = [(start, False)]
@@ -123,13 +134,21 @@ def _groups(leads_to: dict[str, list[str]]) -> dict[str, str]:
                 seen.add(place)
                 todo.append((place, True))
                 todo += [(target, False) for target in leads_to[place]]
+    return order
 
+
+def _groups(leads_to: dict[str, list[str]]) -> dict[str, str]:
+    """A name for the group of each place: places that lead to each other share one.
+
+    These are the strongly connected components, by Kosaraju's algorithm. Time and memory
+    grow with the number of places and references, and it does not recurse.
+    """
     led_from: dict[str, list[str]] = {place: [] for place in leads_to}
     for place, targets in leads_to.items():
         for target in targets:
             led_from[target].append(place)
     group: dict[str, str] = {}
-    for start in reversed(order):
+    for start in reversed(targets_first(leads_to)):
         waiting = [start]
         while waiting:
             place = waiting.pop()

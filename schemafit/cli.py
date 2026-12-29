@@ -11,6 +11,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import sys
 from dataclasses import replace
@@ -38,15 +39,25 @@ DEMO_BAD_SCHEMA: dict = {
 
 def _load_schema(path: str) -> object:
     if path == "-":
-        # robust for docker stdin / pipe / ENTRYPOINT cases
-        data = sys.stdin.read()
-        return json.loads(data)
+        # Read it like a file. In a C locale, as in many containers, Python would let broken
+        # UTF-8 through, and in others it expects another encoding.
+        if isinstance(sys.stdin, io.TextIOWrapper):
+            sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+        return json.load(sys.stdin)
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
 
 
+_UNREADABLE = (OSError, json.JSONDecodeError, UnicodeDecodeError)
+
+
+def _say_unreadable(path: str, exc: Exception) -> None:
+    what = "not UTF-8 text: " if isinstance(exc, UnicodeDecodeError) else ""
+    print(f"error: cannot read schema {path!r}: {what}{exc}", file=sys.stderr)
+
+
 def _parse_providers(spec: str) -> list[str]:
-    provs = [p.strip() for p in spec.split(",") if p.strip()]
+    provs = list(dict.fromkeys(p.strip() for p in spec.split(",") if p.strip()))
     if not provs:
         raise SystemExit("error: --provider requires at least one provider")
     for p in provs:
@@ -110,12 +121,13 @@ def cmd_lint(args: argparse.Namespace) -> int:
     all_results: dict[str, dict] = {}
     live_all: dict[str, dict[str, LiveResult]] = {}
     overall_fail = False
-    for path in args.schemas:
+    paths = list(dict.fromkeys(args.schemas))  # asking twice could give two answers
+    for path in paths:
         try:
             schema = _load_schema(path)
             results = lint_multi(schema, providers)
-        except (OSError, json.JSONDecodeError) as exc:
-            print(f"error: cannot read schema {path!r}: {exc}", file=sys.stderr)
+        except _UNREADABLE as exc:
+            _say_unreadable(path, exc)
             return 2
         except RecursionError:
             print(f"error: schema {path!r} is too deeply nested to lint safely", file=sys.stderr)
@@ -155,7 +167,7 @@ def cmd_lint(args: argparse.Namespace) -> int:
         overall_fail = overall_fail or failed
 
         if args.format == "human":
-            if len(args.schemas) > 1:
+            if len(paths) > 1:
                 print(f"== {path} ==")
             print(report.format_human(results))
             if live_results is not None and live_verify:
@@ -179,8 +191,8 @@ def cmd_repair(args: argparse.Namespace) -> int:
     try:
         schema = _load_schema(args.schema)
         fixed, rep = repair(schema, args.provider)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"error: cannot read schema {args.schema!r}: {exc}", file=sys.stderr)
+    except _UNREADABLE as exc:
+        _say_unreadable(args.schema, exc)
         return 2
     except RecursionError:
         print(
@@ -297,4 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # Names in a schema can have characters that this terminal cannot show.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
     return args.func(args)
